@@ -41,6 +41,13 @@ To work on the game, you usually need both the game screen and the server runnin
 2. Open a second terminal and run `npm run server`. This starts the multiplayer logic.
 3. The game uses **hot-reloading**, so changes you make to the code will show up instantly in the browser.
 
+## Session Workflow
+
+- **Start**: Run `bash scripts/init.sh` (bootstrap) then read state from `PROGRESS.md` and `feature_list.json`
+- **During session**: Log work in `PROGRESS.md` including feature status and next steps
+- **End**: Update `PROGRESS.md` with session outcomes, then create/entry in `SESSION_HANDOFF.md` with checklist
+- **Next session**: Resume from the last `PROGRESS.md` entry
+
 ---
 
 ## Testing Instructions
@@ -48,6 +55,10 @@ To work on the game, you usually need both the game screen and the server runnin
 - **Run unit tests**: `npm run test` (Uses Vitest to check small pieces of code).
 - **Run browser tests**: `npm run test:e2e` (Uses Playwright to check if the game works in a real browser).
 - Tests are located in the `tests/` directory.
+
+## Verification Gate
+
+- **Do not claim done until verification passes**: explicitly run `npm run lint` and `npm test`; do not mark any task complete unless all verification commands pass
 
 ---
 
@@ -63,6 +74,11 @@ To work on the game, you usually need both the game screen and the server runnin
 - Use **PascalCase** for React components (e.g., `PlayerController.jsx`).
 - Use **camelCase** for functions and variables (e.g., `calculateSpeed`).
 - Keep components small and focused on one job.
+
+### Scope Rules
+
+- **Work on one feature at a time**: focus on completing one feature from feature_list.json before starting the next; see feature_list.json for status tracking
+- **Stay in scope**: do not start a second feature when current feature status is not "done"
 
 ---
 

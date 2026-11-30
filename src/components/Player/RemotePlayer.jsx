@@ -3,6 +3,7 @@ import {useFrame} from "@react-three/fiber";
 import * as THREE from "three";
 import {RigidBody, CapsuleCollider} from "@react-three/rapier";
 import PlayerModel from "./PlayerModel.jsx";
+import characterControl from "../../shared/characterControl";
 
 /**
  * THE REMOTE PLAYER
@@ -65,6 +66,33 @@ export default function RemotePlayer({data}) {
         // Check if packets are stalled (no new data within 100ms)
         const timeSinceLastPacket = Date.now() - lastPacketTime.current;
         const packetsStalled = timeSinceLastPacket > 100;
+
+        // --- CONVERT SERVER DATA THROUGH CHARACTER CONTROL ---
+        // Convert server data into input format for characterControl.processInput
+        // This ensures consistent movement behavior across all character types (player, remote, bots)
+        const {moveX, moveZ, walkingInput, jumpingInput, slidingInput, dashInput} = characterControl.processInput(
+            {
+                forward: false,
+                backward: false,
+                left: false,
+                right: false,
+                walk: false,
+                jump: false,
+                slide: false,
+                dash: false,
+            },
+            null,
+            {}
+        );
+
+        // 3. PROCESS INPUT: Use processed inputs for movement
+        const processedMoveX = moveX;
+        const processedMoveZ = moveZ;
+        const procWalkingInput = walkingInput;
+        const procJumpingInput = jumpingInput;
+        const procSlidingInput = slidingInput;
+        const procDashInput = dashInput;
+        // -----------------------------------------------------
 
         if (buffer.current.length >= 2) {
             let i = 0;

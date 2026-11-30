@@ -31,7 +31,13 @@ export default function MainMenu() {
 
     return (
         <div className="menu">
-            <GlassSurface borderRadius={38} distortionScale={-180} displace={0.5} backgroundOpacity={0.1}>
+            <GlassSurface
+                borderRadius={38}
+                distortionScale={-180}
+                displace={0.5}
+                backgroundOpacity={0.1}
+                maxTiltAngleX={5}
+                maxTiltAngleY={20}>
                 {page === "START" && (
                     <>
                         <h1 className="menu__title">FOOD FRENZY</h1>

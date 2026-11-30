@@ -339,12 +339,23 @@ export default function Arena() {
         if (matchPhase === "BATTLE") return;
         const playerPos = getLocalPlayerWorldPos();
         if (!playerPos || !playerPos.x) return;
+        // Check distance from pressure pad at (0, -53) on Platform 1
+        // Add y-axis check: only trigger if player is near the pad y-level (100-103),
+        // not when running underneath near y=0
         const dx = playerPos.x - 0;
         const dz = playerPos.z - -53;
         const dist = Math.sqrt(dx * dx + dz * dz);
-        if (dist < 4 && !buttonTriggered.current) {
+        const yCheck = playerPos.y > 90 && playerPos.y < 110;
+        if (dist < 4 && yCheck && !buttonTriggered.current) {
             buttonTriggered.current = true;
-            debugLog("arena", "START BUTTON: DISTANCE TRIGGER — spawning (dist:", dist.toFixed(1), ")");
+            debugLog(
+                "arena",
+                "START BUTTON: DISTANCE TRIGGER — spawning (dist:",
+                dist.toFixed(1),
+                " y:",
+                playerPos.y.toFixed(1),
+                ")"
+            );
             useGameStore.getState().spawnPlayerAtRandomLocation();
         } else if (dist >= 6) {
             buttonTriggered.current = false;
@@ -518,7 +529,19 @@ export default function Arena() {
 
             {/* START BUTTON (Central on Platform 1) — direct distance-based trigger */}
             {matchPhase !== "BATTLE" && (
-                <group position={[0, 101, 8]}>
+                <group
+                    position={[0, 101, 8]}
+                    onIntersectionEnter={(e) => {
+                        // Only trigger if player is near the pressure pad y-level (100-103),
+                        // not when running underneath near y=0
+                        const player = e.body;
+                        if (player && player.userData?.type === "player") {
+                            const playerPos = player.translation?.();
+                            if (playerPos && playerPos.y > 90 && playerPos.y < 110) {
+                                startMatchSequence();
+                            }
+                        }
+                    }}>
                     <TextDrei
                         position={[0, 5, -70]}
                         rotation={[0, Math.PI * 180, 0]}

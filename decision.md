@@ -1,42 +1,70 @@
-# Decision: Power-Up Coin Tokens
+# Decision: Multiplayer Gamebase — Networking, Tick Rate & Anti-Cheat
 
 ## What & Why
-Implement a power-up system where players can collect coins of different rarities (Bronze, Silver, Gold, Diamond) across four categories (Jump, Speed, Dash, Slide) to gain temporary abilities. This enhances gameplay depth and provides rewarding progression.
+Complete a server-authoritative gamebase for up to 8 players by closing the gaps between the already-shipped authoritative server and the target high-frequency architecture — while staying within the limits of the current stack (React Three Fiber + Rapier WASM) and host (Oracle free tier). The feasible outcome is a smooth, fair, **60 Hz** authoritative game with client prediction, lag compensation, delta+quantized snapshots, server-side anti-cheat, and a capped dynamic-obstacle set.
 
 ## Who
-Players of the 3D multiplayer game seeking varied power-up mechanics and strategic depth.
+Players of the 3D multiplayer game (target 8 concurrent), and the dev/ops owner of the Oracle VM deployment.
 
 ## Constraints
-- Maximum 5 coins active on the map simultaneously
-- Coins spawn at y=67 height on platform surfaces
-- Each coin type has specific duration and effect values
-- Power-up effects are client-side authoritative (no network sync required for active effects)
-- Single active power-up slot (collecting a new coin replaces current effect)
+- Host: Oracle free tier — **2 vCPU AMD EPYC 7551, ~950 MB RAM, no swap, Node v22**.
+- Physics: Rapier3d-compat is **single-threaded WASM** in a worker → tick rate bounded by one vCPU.
+- Clients are **browsers** → no raw UDP, no kernel-level anything.
+- Language is plain JS/JSX; no TypeScript toolchain.
+- Up to 8 human players + bots (currently 3).
 
 ## Non-Goals
-- Network synchronization of active power-up states between players
-- Persistent power-up storage across game sessions
-- Complex power-up stacking or combination effects
-- Visual effects beyond basic coin rotation and color
+- **Geckos.io / WebRTC** — rejected (see Decision Log #2).
+- **128 Hz tick** — not achievable on this host.
+- **Kernel / HWID / ML anti-cheat** — impossible for browser clients.
+- **WebTransport migration in this phase** — documented as future work only.
+- TypeScript migration; client rewrite beyond the targeted gap work.
 
 ## Assumptions
-- Existing WeaponPodium pattern can be adapted for coin sensors ⚠️
-- Platform dropPoints are accessible from Arena component ⚠️
-- PlayerController can be modified to handle power-up state changes ⚠️
-- useGameStore can be extended with power-up state management ⚠️
+- The existing WebSocket + msgpackr transport (`useNetworking.js`, `server/ws-server.js`) remains the transport for this phase.
+- The existing client prediction + reconciliation (`PlayerController.jsx`, `prediction.test.js`, `reconciliation.test.js`) remain the client model.
+- 60 Hz is achievable only if profiling confirms the 2 vCPU budget; otherwise fall back to 30 Hz with an ADR.
 
 ## Decision Log
+
 | # | Decision | Alternatives | Rationale |
 |---|----------|-------------|-----------|
-| 1 | Implement 16 coin types (4 categories × 4 rarities) | Fewer categories/rarities | Provides meaningful progression and variety while keeping system manageable |
-| 2 | Use sensor-based collision (like WeaponPodium) | Trigger volumes, raycasting | Matches existing patterns, reliable for pickup detection |
-| 3 | Store active power-up in useGameStore with timer | Redux, context API, component state | Consistent with existing state management approach |
-| 4 | Spawn coins at y=67 with random category/rarity | Fixed spawn points, predetermined sequences | Creates dynamic gameplay and unpredictability |
-| 5 | Effects last 120-180 seconds (scaled 15x from original) | Original durations, different scaling | Provides meaningful duration for strategic use without being overpowered |
+| 1 | Keep **WebSocket + msgpackr** as transport for this phase | Geckos.io (WebRTC), WebTransport | Already implemented and firewall-friendly; no NAT/TURN ops burden; right-sized for 8 players |
+| 2 | **Reject Geckos.io** (remove dead deps) | Reintroduce Geckos/WebRTC | Team already migrated off it (decisions_log 2026-04-23: STUN, GECKOS_PUBLIC_IP, portRange hacks); high ops cost, no higher ceiling at 8 players |
+| 3 | Raise authoritative tick **30 Hz → profiled 60 Hz** (re-derive tick-based timers) | Stay 30 Hz; attempt 128 Hz | Biggest felt responsiveness gain; 128 Hz impossible on 2 vCPU single-thread WASM |
+| 4 | Add **server-side anti-cheat** (speed/rate clamps, violation counter → disconnect) | Client-only checks | Clients send intent, never state; architecture §4 "Server Authority" row |
+| 5 | Replace hash-skip with **field-level delta + float quantization** | Keep whole-snapshot hash-skip | Meets architecture §1 (delta + quantization); measured ≥40% byte reduction target |
+| 6 | Add **lag-compensation history buffer** (250 ms server rewind) | None | Architecture §2; prep for future hit-scan combat |
+| 7 | Specify **interpolation (2× snapshot) + dead-reckoning extrapolation** windows | Leave implicit | Architecture §3; mostly present, now made explicit and tested |
+| 8 | Cap **dynamic obstacles at ≤8** bodies | Make all 20 dynamic | Protects 60 Hz CPU budget and physics determinism |
+| 9 | Consolidate shared physics into **`src/utils/baseGame.js`**; delete empty `src/shared/CharacterControl.js` + broken `src/shared/baseGame.js` | Keep parallel `src/shared/` module | Removes the earlier "extract to CharacterControl" confusion; single source of truth |
+
+## Future Plan: WebTransport (HTTP/3 QUIC)
+
+**Trigger conditions (adopt only if met):**
+- Player count grows **beyond 8**, OR
+- The game must guarantee **sub-50 ms under heavy packet loss** (competitive/ranked), OR
+- WebSocket HoL blocking measurably degrades feel under loss.
+
+**Why WebTransport over Geckos/WebRTC:**
+- WebTransport (HTTP/3 / QUIC) is the W3C-standard successor giving **unreliable datagrams + reliable streams** without raw-UDP NAT pain.
+- Avoids the signaling/TURN/port-range complexity the team already fled with Geckos.
+- Browser support is maturing; server support via Node's HTTP/3 / QUIC tooling.
+
+**Migration approach (when triggered):**
+1. Introduce a transport abstraction behind the existing `useNetworking` interface (send input / receive snapshot) so WS and WebTransport are swappable.
+2. Keep the **same authoritative worker, delta+quantized codec, anti-cheat, lag-comp, and interp/extrap** — only the pipe changes.
+3. Re-run the load/perf suite (Phase 3.3) under WebTransport; compare latency-under-loss vs. WS.
+4. Roll out behind a capability flag; keep WS as fallback.
+
+**Not in this phase.** Recorded here and in `docs/adr/` so the decision is not relitigated.
 
 ## Approaches Considered
-### Recommended: Sensor-based coins with store-managed effects
-This approach leverages existing patterns (WeaponPodium), centralizes state in useGameStore, and provides clear separation between coin collection and effect application.
+### Recommended: WebSocket gap-closure + 60 Hz (this plan)
+Highest achievable outcome on this stack/host with the least risk; delivers the felt quality of "fast-paced" play for 8 players without re-opening solved ops pain.
 
-### Alternative: Entity-component system for power-ups
-Would require significant architectural changes to integrate with existing Three.js/Rapier setup, increasing complexity without clear benefits for this feature set.
+### Alternative: Geckos.io / WebRTC now
+Rejected — lateral-to-downward move: more ops, NAT/TURN risk, no higher ceiling at 8 players; the team already migrated away from it.
+
+### Alternative: Full architecture (128 Hz, kernel anti-cheat, UDP/RUDP, global scale)
+Not achievable on this stack/host — blocked by single-threaded WASM physics on 2 vCPU and the browser's inability to do raw UDP or kernel-level anything. Recorded as the ceiling that defines the feasible subset.

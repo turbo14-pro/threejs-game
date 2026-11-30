@@ -5,6 +5,7 @@ import {RigidBody, CapsuleCollider, useRapier} from "@react-three/rapier";
 import * as THREE from "three";
 import PlayerModel, {ContactShadow} from "./PlayerModel.jsx";
 import {useGameStore} from "../../store/useGameStore";
+import characterControl from "../../shared/characterControl";
 import {
     PLAYER_BASELINE,
     canUseDash,
@@ -42,6 +43,9 @@ const scratchCamOffset = new THREE.Vector3();
 const scratchTarget = new THREE.Vector3();
 const scratchLookDir = new THREE.Vector3();
 const scratchLookTarget = new THREE.Vector3();
+
+// Shared character control functions (used for movement/physics)
+const {processInput, executeSlide} = characterControl;
 
 // P0-#3: states where the physics simulation must not advance. MENU keeps the
 // old "attract mode" fall-through; PAUSED now freezes movement/physics/net.
@@ -109,7 +113,7 @@ export default function PlayerController({sendUpdate}) {
     const powerUp = useGameStore((state) => state.powerUp);
 
     // --- PLAYER STATE ---
-    const [isSliding, setIsSliding] = useState(false);
+    let [isSliding, setIsSliding] = useState(false);
     const [isMoving, setIsMoving] = useState(false);
     const [isWalking, setIsWalking] = useState(false);
     const [moveDir, setMoveDir] = useState("for");
@@ -257,7 +261,6 @@ export default function PlayerController({sendUpdate}) {
     }, []);
 
     // --- REFS / TIMERS ---
-    const slideTimer = useRef(0);
     const slideSoundRef = useRef(null); // Reference to fade slide sound
     // P1-#9: caps how many frames a teleport may keep re-applying (see useFrame).
     const teleportRetries = useRef(0);
@@ -810,7 +813,6 @@ export default function PlayerController({sendUpdate}) {
         // ground/camera casts, loop sounds and net broadcasts — burning CPU,
         // desyncing reconciliation, and stepping on half-torn-down graphs.
         const liveState = useGameStore.getState().game.state;
-        const menuOpen = liveState === "MENU";
         const simPaused = !SIM_RUNNING_STATES.has(liveState);
         if (simPaused) {
             // Silence movement loops so PAUSED doesn't keep panning 3D audio.
@@ -821,35 +823,7 @@ export default function PlayerController({sendUpdate}) {
         // Every contributor is sanitized: undefined gamepad axes (disconnected pad),
         // NaN mobile input, or a corrupt store value would otherwise produce NaN
         // velocity -> NaN body -> NaN mesh -> PositionalAudio panner throws forever.
-        const finiteNum = (v) => {
-            const n = Number(v);
-            return Number.isFinite(n) ? n : 0;
-        };
-        let moveX, moveZ, walkingInput, jumpingInput, slidingInput;
-        if (isDashing.current || menuOpen) {
-            moveX = 0;
-            moveZ = 0;
-            walkingInput = false;
-            jumpingInput = false;
-            slidingInput = false;
-        } else {
-            moveX =
-                (keys.right ? 1 : 0) -
-                (keys.left ? 1 : 0) +
-                finiteNum(mobileInput.x) +
-                (gp ? finiteNum(gp.axes.lx) : 0);
-            moveZ =
-                (keys.backward ? 1 : 0) -
-                (keys.forward ? 1 : 0) -
-                finiteNum(mobileInput.y) +
-                (gp ? finiteNum(gp.axes.ly) : 0);
-            if (!Number.isFinite(moveX)) moveX = 0;
-            if (!Number.isFinite(moveZ)) moveZ = 0;
-            walkingInput = !!(keys.walk || mobileInput.walk || (gp && gp.buttons[6] && gp.buttons[6].pressed));
-            jumpingInput = !!(keys.jump || mobileInput.jump || (gp && gp.buttons[2] && gp.buttons[2].pressed));
-            slidingInput = !!(keys.slide || mobileInput.slide || (gp && gp.buttons[7] && gp.buttons[7].pressed));
-        }
-        const dashInput = !!(keys.dash || mobileInput.dash || (gp && gp.buttons[1] && gp.buttons[1].pressed));
+        const {moveX, moveZ, walkingInput, jumpingInput, slidingInput, dashInput} = processInput(keys, gp, mobileInput);
 
         // Dash cooldown
         if (dashCooldown.current > 0) dashCooldown.current -= delta;
@@ -1004,6 +978,15 @@ export default function PlayerController({sendUpdate}) {
         direction.subVectors(frontVector, sideVector);
         const moving = direction.lengthSq() > 0.01;
 
+        // Initialize modifiedDirection from input direction (will be updated by executeSlide)
+        // CLAMP moveX to 0 during slide so slide physics (embedded in modifiedDirection)
+        // are not overridden by direct left/right input
+        const isSlidingDuringInit = isSliding; // check before slide logic runs
+        let modifiedDirection = new THREE.Vector3(moveX, 0, moveZ);
+        if (isSlidingDuringInit) {
+            modifiedDirection.x = 0; // clamp lateral input during slide
+        }
+
         // DEBUG: Only log if we are moving or if we just stopped
         if (moving || isMoving) {
             // debugLog(`[Move Debug] moveX: ${moveX.toFixed(2)}, moveZ: ${moveZ.toFixed(2)}, moving: ${moving}`);
@@ -1013,104 +996,43 @@ export default function PlayerController({sendUpdate}) {
         // Decay slide cooldown each frame
         if (slideCooldown.current > 0) slideCooldown.current -= delta;
 
-        if (slidingInput && !isSliding && currentlyGrounded && moving && !walkingInput && slideCooldown.current <= 0) {
-            setIsSliding(true);
-            // Tie slide duration to horizontal velocity — if blocked by an obstacle
-            // (low velocity), the slide is very brief. If moving freely, full duration.
-            const slideStartVel = rigidBodyRef.current.linvel();
-            const slideHSpeed = Math.sqrt(slideStartVel.x * slideStartVel.x + slideStartVel.z * slideStartVel.z);
-            // Scale slide duration: 0.1s at low speed, up to 0.6s at full speed
-            const slideDuration = Math.max(0.1, Math.min(0.6, slideHSpeed / 10));
-            slideTimer.current = slideDuration;
-            intendedSlideDuration.current = slideDuration;
+        const slideInput = {slide: slidingInput, walk: walkingInput, jump: jumpingInput, moveX, moveZ};
+        const slideState = {
+            isSliding: isSliding,
+            currentlyGrounded,
+            moving,
+            slideCooldown,
+            intendedSlideDuration,
+            slideSoundRef,
+            slideFadeRef,
+        };
 
-            // Add a burst of speed
-            direction.multiplyScalar(1.5);
-            // Ensure we don't carry upward momentum when starting a slide
-            const curVel = rigidBodyRef.current.linvel();
-            rigidBodyRef.current.setLinvel({x: curVel.x, y: Math.min(curVel.y, 0), z: curVel.z}, true);
-            // Force player down a little to stay close to ground
-            // removed duplicate curVel declaration
-            rigidBodyRef.current.setLinvel({x: curVel.x, y: -5, z: curVel.z}, true);
-            // --- AUDIO DEBUG (bisect step 1) -------------------------------------
-            // The slide-sound block is gated behind the `slideSound` debug flag
-            // so we can toggle it from the console during bisecting.
-            //
-            //   audioDebug.set('slideSound', true)   // re-enable the slide sound
-            //   audioDebug.set('slideSound', false)  // disable the slide sound
-            //
-            // Enable slide sound — plays at player position with volume based on horizontal speed
-            const slideFlag = audioFlag("slideSound");
+        const slideResult = executeSlide(
+            slideInput,
+            slideState,
+            rigidBodyRef,
+            soundManager,
+            playerGroupRef,
+            setIsSliding,
+            audioFlag,
+            rotationY.current
+        );
 
-            if (slideFlag) {
-                // Release any existing slide sound so a fresh one plays on every slide start.
-                // Without this, the old fading-out sound blocks creation of a new one.
-                if (slideSoundRef.current) {
-                    stopLoopSound(slideSoundRef);
-                    slideSoundRef.current = null;
-                }
+        // Update slide state from result
+        isSliding = slideResult.isSliding;
+        slideCooldown.current = slideResult.slideCooldown.current;
+        intendedSlideDuration.current = slideResult.intendedSlideDuration.current;
+        slideFadeRef.current = slideResult.slideFadeRef.current;
+        // Use modifiedDirection from executeSlide to preserve slide velocity changes
+        // This embeds the speed boost so it persists across physics ticks (30Hz)
+        modifiedDirection = slideResult.modifiedDirection;
 
-                slideSoundRef.current = soundManager.playPositional(
-                    "slide",
-                    playerGroupRef.current,
-                    1.0,
-                    5,
-                    1.0,
-                    50,
-                    false
-                );
-            }
+        // DEBUG: Only log if we are moving or if we just stopped
+        if (moving || isMoving) {
+            // debugLog(`[Move Debug] moveX: ${moveX.toFixed(2)}, moveZ: ${moveZ.toFixed(2)}, moving: ${moving}`);
         }
 
-        if (isSliding) {
-            slideTimer.current -= delta;
-            if (slideTimer.current <= 0 || !currentlyGrounded) {
-                setIsSliding(false);
-                // Set slide cooldown to prevent spamming when blocked by an obstacle.
-                // Cooldown scales with how brief the slide was — short slides (blocked)
-                // get a shorter cooldown, full slides get a longer one.
-                slideCooldown.current = Math.max(0.3, intendedSlideDuration.current / 2);
-
-                // Start rapid fade-out of the slide sound when sliding stops.
-                if (audioFlag("slideSound") && slideSoundRef.current) {
-                    slideFadeRef.current = true;
-                }
-            }
-        }
-
-        // Rapid fade-out of the slide sound — runs every frame until volume reaches 0.
-        // Gated by slideFadeRef (not isSliding) so the fade continues across frames
-        // after setIsSliding(false) has been called.
-        if (slideFadeRef.current && slideSoundRef.current) {
-            if (!audioFlag("slideSound")) {
-                stopLoopSound(slideSoundRef);
-                slideSoundRef.current = null;
-                slideFadeRef.current = false;
-            } else {
-                try {
-                    // THREE.Audio uses .volume property, not .getVolume() method
-                    // Rapid fade: drop volume by ~5 per second (0.05 per 10ms frame)
-                    const cur = Number.isFinite(slideSoundRef.current.volume) ? slideSoundRef.current.volume : 1.0;
-                    const next = Math.max(0, cur - 6 * delta);
-                    slideSoundRef.current.volume = next;
-
-                    if (next <= 0.01) {
-                        // P0-#2: defer the detach — an inline parent.remove() here splices
-                        // the children array while three is traversing it.
-                        stopLoopSound(slideSoundRef);
-                        slideSoundRef.current = null;
-                        slideFadeRef.current = false;
-                    }
-                } catch {
-                    stopLoopSound(slideSoundRef);
-                    slideSoundRef.current = null;
-                    slideFadeRef.current = false;
-                }
-            }
-        } else if (slideSoundRef.current && !audioFlag("slideSound")) {
-            stopLoopSound(slideSoundRef);
-            slideSoundRef.current = null;
-        }
+        // Rapid fade-out of the slide sound — handled inside executeSlide
 
         // Rapid fade-out of the dash sound — runs every frame until volume reaches 0.
         // Gated by dashFadeRef (not isDashing) so the fade continues across frames
@@ -1154,9 +1076,13 @@ export default function PlayerController({sendUpdate}) {
             : (walkingInput ? WALK_SPEED : SPRINT_SPEED) * speedMultiplier;
 
         // apply speed and rotation to direction
-        if (direction.lengthSq() > 0) {
-            direction.normalize().multiplyScalar(speed).applyAxisAngle(upAxis, rotationY.current);
-        }
+        // Use modifiedDirection when sliding so the boost/decay pattern from executeSlide is preserved
+        /*if (isSliding && modifiedDirection.lengthSq() > 0) {
+    // modifiedDirection already includes the speed boost/decay embedded
+    direction.copy(modifiedDirection);
+} else if (direction.lengthSq() > 0) { */
+        direction.normalize().multiplyScalar(speed).applyAxisAngle(upAxis, rotationY.current);
+        //}
 
         const currentVelocity = rigidBodyRef.current.linvel();
 
@@ -1292,13 +1218,23 @@ export default function PlayerController({sendUpdate}) {
 
         // Apply Horizontal Velocity ONLY (preserve vertical velocity)
         // ADDITION: Apply and decay external forces (knockback)
+        // Use modifiedDirection from executeSlide to preserve slide velocity changes
+        // This embeds the speed boost so it persists across physics ticks (30Hz)
+        // Only use modifiedDirection when sliding (it gets updated by executeSlide only during slide)
         let finalX, finalZ;
         if (isDashing.current) {
             const dashConfig = getDashConfig(useGameStore.getState().powerUp?.rarity);
             const dashVelocity = dashConfig.baseSpeed * dashConfig.speedMultiplier;
             finalX = dashDir.current.x * dashVelocity;
             finalZ = dashDir.current.z * dashVelocity;
+        } else if (isSliding) {
+            // During slide, use modifiedDirection which has the speed boost embedded
+            const finalXVal = modifiedDirection?.x + externalForce.current.x ?? direction.x + externalForce.current.x;
+            const finalZVal = modifiedDirection?.z + externalForce.current.z ?? direction.z + externalForce.current.z;
+            finalX = finalXVal;
+            finalZ = finalZVal;
         } else {
+            // Not sliding and not dashing: use original direction
             finalX = direction.x + externalForce.current.x;
             finalZ = direction.z + externalForce.current.z;
         }

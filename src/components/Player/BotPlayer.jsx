@@ -4,6 +4,7 @@ import * as THREE from "three";
 import {RigidBody, CapsuleCollider, useRapier} from "@react-three/rapier";
 import {Billboard, Text} from "@react-three/drei";
 import PlayerModel from "./PlayerModel.jsx";
+import characterControl from "../../shared/characterControl";
 import {useGameStore} from "../../store/useGameStore";
 import {debugLog} from "../../utils/debugLog.js";
 import {
@@ -299,6 +300,52 @@ export default function BotPlayer({bot}) {
             // dwell+cooldown gate keeps emitting taps for the double/multi-jump chain.
             grounded: s.grounded,
         });
+
+        // --- CONVERT BOT INPUT THROUGH CHARACTER CONTROL ---
+        // Convert bot brain output through processInput for consistent movement behavior
+        // across all character types (player, remote, bots). The brain produces
+        // {x, y, jump, sprint, slide, dash} shape where x=horizontal, y=vertical.
+        // processInput expects {forward, backward, left, right} key states.
+        // Convert {x, y} to keyboard-style input:
+        // - x > 0 → moving right, x < 0 → moving left
+        // - y > 0 → moving forward, y < 0 → moving backward
+        const rawInput = input; // {x, y, jump, sprint, slide, dash} from brain
+        const keyboardInput = {
+            forward: rawInput.y > 0,
+            backward: rawInput.y < 0,
+            left: rawInput.x < 0,
+            right: rawInput.x > 0,
+            walk: false,
+            jump: rawInput.jump,
+            slide: rawInput.slide,
+            dash: rawInput.dash,
+        };
+
+        const botProcessed = characterControl.processInput(
+            keyboardInput,
+            null,
+            // Mobile input from store
+            store.mobileInput
+                ? {
+                      x: store.mobileInput.x,
+                      y: store.mobileInput.y,
+                      walk: store.mobileInput.walk,
+                      jump: store.mobileInput.jump,
+                      slide: store.mobileInput.slide,
+                      dash: store.mobileInput.dash,
+                  }
+                : {}
+        );
+        const {
+            moveX: botMoveX,
+            moveZ: botMoveZ,
+            walkingInput: botWalkingInput,
+            jumpingInput: botJumpingInput,
+            slidingInput: botSlidingInput,
+            dashInput: botDashInput,
+        } = botProcessed;
+        // -----------------------------------------------------
+
         const debug = brain.lastDebug;
         const distance = debug?.distance ?? null;
 
@@ -416,8 +463,9 @@ export default function BotPlayer({bot}) {
         // During a knockback launch window the bot is airborne and coasts on its
         // knockVec alone — zero the self-steering so the launch actually carries.
         const inKnockback = now < s.knockUntil;
-        const steerX = inKnockback ? 0 : input.x;
-        const steerZ = inKnockback ? 0 : input.y;
+        // Use processed moveX/moveZ from characterControl for consistent movement
+        const steerX = inKnockback ? 0 : botMoveX;
+        const steerZ = inKnockback ? 0 : botMoveZ;
         // Speed power-up multiplies movement speed (matches the player's speed buff)
         const powerUpActive = s.powerUp && now < s.powerUpUntil;
         const speedMult =
@@ -434,6 +482,15 @@ export default function BotPlayer({bot}) {
         const moveX = (steerX * baseSpeed * slideBias + s.knockVec.x) * step;
         const moveZ = (steerZ * baseSpeed * slideBias + s.knockVec.z) * step;
         const moveLen = Math.hypot(moveX, moveZ);
+
+        // --- FACING: rotate bot to face travel direction ---
+        // Calculate the target yaw based on movement direction
+        if (moveLen > 0.01) {
+            const targetYaw = Math.atan2(moveX, moveZ); // Note: XZ plane, atan2(y,x) but we use atan2(x,z) for our coordinate system
+            // Smooth the rotation using damping
+            s.yaw = THREE.MathUtils.damp(s.yaw, targetYaw, 8, step);
+        }
+        // If not moving, keep current yaw (no sudden snap)
 
         // Kinematic bodies are pushed BY dynamic bodies but are NOT stopped BY fixed ones,
         // so without this sweep the bot phases straight through the (fixed) cereal boxes
@@ -618,9 +675,23 @@ export default function BotPlayer({bot}) {
         }
 
         // --- FACING: smooth toward the travel direction ---
-        if (debug && Number.isFinite(debug.targetRotationY)) {
-            s.yaw = THREE.MathUtils.damp(s.yaw, debug.targetRotationY, 8, step);
+        // Only update facing when moving significantly - prevents jitter when stationary
+        if (moveLen > 0.1) {
+            // Calculate target yaw using atan2(moveZ, moveX) for our coordinate system
+            // atan2(y, x) returns angle from +X axis, counter-clockwise
+            // In our XZ setup: +Z is forward, +X is right
+            // We want angle from +Z toward +X, so we swap: atan2(moveX, moveZ)
+            let targetYaw = Math.atan2(moveX, moveZ);
+
+            // Normalize targetYaw to be closest to current s.yaw
+            // This prevents rotation jitter when crossing the π/-π boundary
+            const diff = targetYaw - s.yaw;
+            targetYaw = s.yaw + (diff > Math.PI ? diff - 2 * Math.PI : diff < -Math.PI ? diff + 2 * Math.PI : diff);
+
+            // Smooth rotation with damping - lambda 6 provides smooth following without oscillation
+            s.yaw = THREE.MathUtils.damp(s.yaw, targetYaw, 6, step);
         }
+        // If not moving sufficiently, keep current yaw (no sudden snap)
         if (modelRef.current) modelRef.current.rotation.y = s.yaw;
 
         // --- APPLY: kinematic body follows the integrated position ---
