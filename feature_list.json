@@ -2,6 +2,18 @@
     "$schema": "./feature_list.schema.json",
     "features": [
         {
+            "id": "authoritative-simulation",
+            "title": "Authoritative Simulation Server",
+            "status": "in_progress",
+            "acceptance_criteria": [
+                "Server is the sole source of truth for game state, physics, and rule enforcement",
+                "Deterministic input processing with timestamped command buffers and sequence validation",
+                "Spatial partitioning and interest management bounds O(N^2) broadcast complexity",
+                "Delta-compressed state snapshots with per-client relevancy filters",
+                "All verification commands in AGENTS.md pass"
+            ]
+        },
+        {
             "id": "example-feature",
             "title": "Example feature — replace me",
             "status": "open",

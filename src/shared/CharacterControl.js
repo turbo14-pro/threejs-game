@@ -318,10 +318,6 @@ export function executeSlide(
             // During slide, moveX is clamped to 0, so only moveZ matters for forward/backward
             modifiedDirection = new THREE.Vector3(0, 0, moveZ * 1.5);
         }
-        debugLog(
-            "slide",
-            "modifiedDirection.x: " + modifiedDirection.x + "; modifiedDirection.z: " + modifiedDirection.z
-        );
     }
 
     // Decay slide cooldown
@@ -333,7 +329,7 @@ export function executeSlide(
         // Calculate slide duration based on horizontal velocity
         const slideStartVel = rigidBodyRef.current.linvel();
         const slideHSpeed = Math.sqrt(slideStartVel.x * slideStartVel.x + slideStartVel.z * slideStartVel.z);
-        const slideDuration = Math.max(0.1, slideHSpeed / 20);
+        const slideDuration = Math.max(2, slideHSpeed / 20);
         slideCooldown.current = slideDuration;
         intendedSlideDuration.current = slideDuration;
 
@@ -354,9 +350,9 @@ export function executeSlide(
 
     if (currentIsSliding) {
         // Decay slide cooldown
-        slideCooldown.current -= 0.1; // approximate delta (faster decay so cooldown reaches 1 during slide)
-
-        if (slideCooldown.current <= 1 || !currentlyGrounded) {
+        slideCooldown.current -= 0.016; // approximate delta
+        debugLog("slide"), "slideCooldown: " + Math.round(slideCooldown.current);
+        if (slideCooldown.current <= 0 || !currentlyGrounded) {
             setIsSliding(false);
             slideCooldown.current = Math.max(0.3, intendedSlideDuration.current / 2);
 
@@ -366,6 +362,9 @@ export function executeSlide(
             }
         }
     }
+
+    // Return isSliding state: true if we just started sliding, otherwise currentIsSliding
+    const isSlidingResult = slide && !currentIsSliding && currentlyGrounded && moving && !walkingInput && slideCooldown.current <= 0 ? true : currentIsSliding;
 
     // Rapid fade-out of slide sound
     if (slideFadeRef.current && slideSoundRef.current) {
@@ -397,7 +396,7 @@ export function executeSlide(
 
     // Return modifiedDirection so the main physics loop can preserve slide velocity changes
     // This embeds the speed boost so it persists across physics ticks (30Hz)
-    return {isSliding: currentIsSliding, slideCooldown, intendedSlideDuration, slideFadeRef, modifiedDirection};
+    return {isSliding: isSlidingResult, slideCooldown, intendedSlideDuration, slideFadeRef, modifiedDirection};
 }
 
 // ============================================
@@ -659,7 +658,7 @@ export function keysFromServerData(serverData) {
         walk: false,
         jump: finiteNum(vel[1]) > 0.1, // jumping if vertical velocity is positive
         slide: false,
-        dash: false
+        dash: false,
     };
 }
 

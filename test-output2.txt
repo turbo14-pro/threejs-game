@@ -1,0 +1,2301 @@
+﻿
+ RUN  v5.0.5 D:/daniel/Documents/vibecoding/threejs-game
+
+ ÔØ» src/server/culling-y-interp.test.js (2 tests | 2 failed) 17ms
+   ÔØ» Culling Y snap ÔÇö interpolate on re-entry (2)
+     ├ù ws-server.js tracks last sent Y per viewer per player 11ms
+     ├ù ws-server.js interpolates Y on culling re-entry 3ms
+ ÔØ» src/server/obstacle-snapshot.test.js (2 tests | 1 failed) 21ms
+   ÔØ» Obstacle broadcast in snapshots (2)
+     ├ù ws-server.js forwards obstacles to clients in snapshot payload 15ms
+ ÔØ» src/server/bot-ai.test.js (3 tests | 2 failed) 18ms
+   ÔØ» Improved bot AI (3)
+     ├ù ws-server.js bot AI computes distance to players 9ms
+     ├ù ws-server.js bot AI sends directional input toward target 3ms
+ ÔØ» src/server/obstacle-broadcast.test.js (3 tests | 1 failed) 31ms
+   ÔØ» Server obstacle broadcast (3)
+     ├ù ws-server.js can send obstacles to worker 24ms
+ ÔØ» src/server/entity-culling.test.js (2 tests | 1 failed) 16ms
+   ÔØ» Entity culling distance-based (2)
+     ├ù ws-server.js filters players per viewer by distance 10ms
+node.exe : 
+At line:1 char:1
++ & "C:\Program Files\nodejs/node.exe" "C:\Program Files\nodejs/node_mo ...
++ ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : NotSpecified: (:String) [], RemoteException
+    + FullyQualifiedErrorId : NativeCommandError
+ 
+ÔÄ»ÔÄ»ÔÄ»ÔÄ»ÔÄ»ÔÄ»ÔÄ» Failed Tests 7 ÔÄ»ÔÄ»ÔÄ»ÔÄ»ÔÄ»ÔÄ»ÔÄ»
+
+ FAIL  src/server/bot-ai.test.js > Improved bot AI > ws-server.js bot AI 
+computes distance to players
+AssertionError: expected '/**\r\n * Authoritative Simulation SeÔÇª' to match 
+/distance|dist|Math\.hypot|Math\.sqrt/
+
+- Expected:
+/distance|dist|Math\.hypot|Math\.sqrt/
+
++ Received:
+"/**
+ * Authoritative Simulation Server ÔÇö Phase 01: Deterministic Input Processing
+ * The server is the sole source of truth for game state, physics, and rule 
+enforcement.
+ * Runs physics in worker_thread at 30Hz, broadcasts snapshots at 20Hz.
+ *
+ * Protocol: ws + msgpackr binary encoding
+ * Port: 9208 (WSS via Nginx on 443 in production)
+ *
+ * Design Goals:
+ * - Deterministic input processing: server ingests timestamped input command 
+buffers
+ * - Sequence integrity validation: reject duplicates/out-of-order inputs
+ * - Spatial partitioning & interest management: bound O(N^2) broadcast 
+complexity
+ * - Delta-compressed state snapshots: per-client relevancy filters
+ */
+import {WebSocketServer} from \"ws\";
+import {Worker} from \"worker_threads\";
+import path from \"path\";
+import {fileURLToPath} from \"url\";
+import {encode, decode} from \"msgpackr\";
+import * as THREE from \"three\";
+import {PLAYER_BASELINE} from \"../src/utils/baseGame.js\";
+import {debugLog} from \"../src/utils/debugLog.js\";
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+
+// ============================================================
+// AUTHORITATIVE SIMULATION ARCHITECTURE
+// ============================================================
+
+// Tick configuration
+const TICK_RATE = 30; // 30Hz physics tick
+const TICK_DURATION = 1 / TICK_RATE; // ~33.3ms per tick
+
+// Input command buffer: stores timestamped inputs per player
+// Format: { playerId -> Map<sequenceId, {tick, input, camRot, facingRot}> }
+const inputBuffers = new Map();
+
+// Last processed sequence ID per player (for duplicate detection)
+// Format: { playerId -> lastProcessedSequenceId }
+const lastProcessedSeq = new Map();
+
+// Physics accumulator for fixed timestep integration
+const physicsAccumulator = { value: 0 };
+
+// --- PHYSICS WORKER (30Hz) ---
+const worker = new Worker(path.join(__dirname, \"physics-worker.mjs\"), {
+    workerData: {PLAYER_BASELINE},
+});
+
+// --- WEBSOCKET SERVER ---
+const wss = new WebSocketServer({port: 9208});
+const clients = new Map(); // ws -> { id, playerId, lastSeen, skin }
+let nextClientId = 0;
+
+// Per-viewer state tracking for change detection
+const viewerState = new Map(); // ws -> { lastHash, lastPlayers }
+
+// ============================================================
+// DETERMINISTIC INPUT PROCESSING
+// ============================================================
+
+/**
+ * Process an incoming input command from a client.
+ * Validates sequence integrity and stores in the input buffer.
+ * @param {Object} msg - Input message { type: \"input\", playerId, input, 
+camRot, facingRot, tick, sequenceId }
+ * @returns {boolean} - Whether the input was accepted
+ */
+function processInput(msg) {
+    const {playerId, input, camRot, facingRot, tick, sequenceId} = msg;
+
+    if (!playerId || !sequenceId) {
+        debugLog(`[INPUT] Missing playerId or sequenceId in input`);
+        return false;
+    }
+
+    // Initialize player entry if needed
+    if (!inputBuffers.has(playerId)) {
+        inputBuffers.set(playerId, new Map());
+        lastProcessedSeq.set(playerId, -1);
+    }
+
+    const playerBuffer = inputBuffers.get(playerId);
+    const playerLastSeq = lastProcessedSeq.get(playerId);
+
+    // Sequence validation: accept only if sequenceId > lastProcessedSequenceId
+    if (sequenceId <= playerLastSeq) {
+        // Silent reject - don't reveal validation logic to potential 
+exploiters
+        return false;
+    }
+
+    // Store the input in the buffer with tick and rotation info
+    playerBuffer.set(sequenceId, {
+        tick,
+        input,
+        camRot,
+        facingRot,
+    });
+
+    // Update last processed sequence ID
+    lastProcessedSeq.set(playerId, sequenceId);
+
+    // Clean up old inputs beyond a reasonable window (prevent memory growth)
+    // Keep only inputs within 5 ticks of the current processed sequence
+    const bufferSize = playerBuffer.size;
+    if (bufferSize > 10) {
+        const entries = [...playerBuffer.entries()];
+        // Remove entries older than (current - 5)
+        const cutoffSeq = sequenceId - 5;
+        for (const [seq, entry] of entries) {
+            if (seq < cutoffSeq) {
+                playerBuffer.delete(seq);
+            }
+        }
+    }
+
+    debugLog(`[INPUT] Accepted sequenceId ${sequenceId} for player 
+${playerId}`);
+    return true;
+}
+
+/**
+ * Get all unprocessed inputs for a player up to the given tick.
+ * @param {string} playerId - Player identifier
+ * @param {number} currentTick - Current simulation tick
+ * @returns {Array} - Array of {tick, input, camRot} objects
+ */
+function getUnprocessedInputs(playerId, currentTick) {
+    const playerBuffer = inputBuffers.get(playerId);
+    if (!playerBuffer) return [];
+
+    const unprocessed = [];
+    for (const [seqId, entry] of playerBuffer) {
+        if (entry.tick <= currentTick && !entry.processed) {
+            unprocessed.push(entry);
+            entry.processed = true; // Mark as processed
+        }
+    }
+    return unprocessed;
+}
+
+/**
+ * Convert sequence ID to tick number.
+ * Simple mapping: seqId maps to tick via TICK_RATE.
+ */
+function currentSeqToTick(sequenceId) {
+    return Math.floor(sequenceId / TICK_RATE);
+}
+
+/**
+ * Generate a deterministic hash of player state for change detection.
+ * @param {Array} players - Array of player state objects
+ * @returns {number} - Deterministic hash value
+ */
+function hashState(players) {
+    // Simple deterministic hash of player state for change detection
+    // Includes vel and groundY so small Y changes are detected earlier
+    const sorted = [...players].sort((a, b) => (a.id || 
+\"\").localeCompare(b.id || \"\"));
+    let str = \"\";
+    for (const p of sorted) {
+        str += `${p.id}:${p.pos?.[0]?.toFixed(3)},${p.pos?.[1]?.toFixed(3)},${p
+.pos?.[2]?.toFixed(
+            3
+        )}:${p.vel?.[0]?.toFixed(3)},${p.vel?.[1]?.toFixed(3)},${p.vel?.[2]?.to
+Fixed(3)}:${p.rot}:${p.groundY}:${p.skin}:${JSON.stringify(p.anim)}|`;
+        let hash = 0;
+        for (let i = 0; i < str.length; i++) {
+            hash = ((hash << 5) - hash + str.charCodeAt(i)) | 0;
+        }
+        return hash;
+    }
+}
+
+// ============================================================
+// CLIENT CONNECTION HANDLING
+// ============================================================
+
+wss.on(\"connection\", (ws) => {
+    const clientId = nextClientId++;
+    const playerId = `ws-${clientId}`;
+    clients.set(ws, {
+        id: clientId,
+        playerId,
+        lastSeen: Date.now(),
+        skin: \"egg\", // Default skin is \"egg\" (first in registry)
+    });
+
+    debugLog(`[WS SERVER] Client connected: ${playerId}`);
+
+    // Send welcome message with playerId so client can tag inputs
+    ws.send(encode({type: \"welcome\", playerId}), {binary: true});
+
+    // Tell worker to create a physics body for this player with default skin
+    worker.postMessage({
+        type: \"addPlayer\",
+        playerId,
+        skin: \"egg\",
+    });
+
+    ws.on(\"message\", (data) => {
+        const client = clients.get(ws);
+        if (!client) return;
+        client.lastSeen = Date.now();
+
+        try {
+            const msg = decode(new Uint8Array(data));
+
+            switch (msg.type) {
+                case \"input\": {
+                    // Process deterministic input with sequence validation
+                    const accepted = processInput({
+                        type: \"input\",
+                        playerId,
+                        input: msg.input,
+                        camRot: msg.camRot,
+                        facingRot: msg.facingRot,
+                        tick: msg.tick,
+                        sequenceId: msg.sequenceId,
+                    });
+
+                    if (!accepted) {
+                        // Silent reject - don't reveal validation logic to 
+potential exploiters
+                        return;
+                    }
+
+                    // Forward input to physics worker with sequenceId for 
+deterministic processing
+                    worker.postMessage({
+                        type: \"input\",
+                        playerId,
+                        input: msg.input,
+                        camRot: msg.camRot,
+                        facingRot: msg.facingRot,
+                        tick: msg.tick,
+                        sequenceId: msg.sequenceId,
+                        skin: client.skin,
+                    });
+                    break;
+                }
+
+                case \"pos\": {
+                    // Legacy position handler (teleport) - also used for 
+initial skin on connect
+                    if (msg.skin) {
+                        client.skin = msg.skin;
+                    }
+                    if (msg.pos && msg.force) {
+                        worker.postMessage({
+                            type: \"teleport\",
+                            playerId,
+                            pos: msg.pos,
+                            force: true,
+                        });
+                    }
+                    break;
+                }
+
+                case \"addBot\": {
+                    // Forward addBot to physics worker
+                    worker.postMessage({
+                        type: \"addBot\",
+                        playerId: msg.playerId || `bot-${Date.now()}`,
+                    });
+                    break;
+                }
+
+                case \"ping\": {
+                    ws.send(encode({type: \"pong\", t: msg.t}), {binary: 
+true});
+                    break;
+                }
+            }
+        } catch (e) {
+            debugLog(`[WS SERVER] Message parse error: ${e.message}`);
+        }
+    });
+
+    ws.on(\"close\", () => {
+        const client = clients.get(ws);
+        if (client) {
+            // Clean up input buffer when player disconnects
+            inputBuffers.delete(client.playerId);
+            lastProcessedSeq.delete(client.playerId);
+            worker.postMessage({type: \"removePlayer\", playerId});
+            clients.delete(ws);
+        }
+        debugLog(`[WS SERVER] Client disconnected: ${client ? client.playerId 
+: \"unknown\"}`);
+    });
+
+    ws.on(\"error\", (err) => {
+        debugLog(`[WS SERVER] Client error: ${err.message}`);
+    });
+});"
+
+ ÔØ» src/server/bot-ai.test.js:21:26
+     19|   it('ws-server.js bot AI computes distance to players', () => {
+     20|     const serverSource = fs.readFileSync(serverPath, 'utf-8');
+     21|     
+expect(serverSource).toMatch(/distance|dist|Math\.hypot|Math\.sqrtÔÇª
+       |                          ^
+     22|   });
+     23|
+
+ÔÄ»ÔÄ»ÔÄ»ÔÄ»ÔÄ»ÔÄ»ÔÄ»ÔÄ»ÔÄ»ÔÄ»ÔÄ»ÔÄ»ÔÄ»ÔÄ»ÔÄ»ÔÄ»ÔÄ»ÔÄ»ÔÄ»ÔÄ»ÔÄ»ÔÄ»ÔÄ»ÔÄ»[1/7]ÔÄ
+»
+
+ FAIL  src/server/bot-ai.test.js > Improved bot AI > ws-server.js bot AI sends 
+directional input toward target
+AssertionError: expected '/**\r\n * Authoritative Simulation SeÔÇª' to match 
+/input.*target|target.*input|camRot.*tÔÇª/
+
+- Expected:
+/input.*target|target.*input|camRot.*target|target.*camRot/
+
++ Received:
+"/**
+ * Authoritative Simulation Server ÔÇö Phase 01: Deterministic Input Processing
+ * The server is the sole source of truth for game state, physics, and rule 
+enforcement.
+ * Runs physics in worker_thread at 30Hz, broadcasts snapshots at 20Hz.
+ *
+ * Protocol: ws + msgpackr binary encoding
+ * Port: 9208 (WSS via Nginx on 443 in production)
+ *
+ * Design Goals:
+ * - Deterministic input processing: server ingests timestamped input command 
+buffers
+ * - Sequence integrity validation: reject duplicates/out-of-order inputs
+ * - Spatial partitioning & interest management: bound O(N^2) broadcast 
+complexity
+ * - Delta-compressed state snapshots: per-client relevancy filters
+ */
+import {WebSocketServer} from \"ws\";
+import {Worker} from \"worker_threads\";
+import path from \"path\";
+import {fileURLToPath} from \"url\";
+import {encode, decode} from \"msgpackr\";
+import * as THREE from \"three\";
+import {PLAYER_BASELINE} from \"../src/utils/baseGame.js\";
+import {debugLog} from \"../src/utils/debugLog.js\";
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+
+// ============================================================
+// AUTHORITATIVE SIMULATION ARCHITECTURE
+// ============================================================
+
+// Tick configuration
+const TICK_RATE = 30; // 30Hz physics tick
+const TICK_DURATION = 1 / TICK_RATE; // ~33.3ms per tick
+
+// Input command buffer: stores timestamped inputs per player
+// Format: { playerId -> Map<sequenceId, {tick, input, camRot, facingRot}> }
+const inputBuffers = new Map();
+
+// Last processed sequence ID per player (for duplicate detection)
+// Format: { playerId -> lastProcessedSequenceId }
+const lastProcessedSeq = new Map();
+
+// Physics accumulator for fixed timestep integration
+const physicsAccumulator = { value: 0 };
+
+// --- PHYSICS WORKER (30Hz) ---
+const worker = new Worker(path.join(__dirname, \"physics-worker.mjs\"), {
+    workerData: {PLAYER_BASELINE},
+});
+
+// --- WEBSOCKET SERVER ---
+const wss = new WebSocketServer({port: 9208});
+const clients = new Map(); // ws -> { id, playerId, lastSeen, skin }
+let nextClientId = 0;
+
+// Per-viewer state tracking for change detection
+const viewerState = new Map(); // ws -> { lastHash, lastPlayers }
+
+// ============================================================
+// DETERMINISTIC INPUT PROCESSING
+// ============================================================
+
+/**
+ * Process an incoming input command from a client.
+ * Validates sequence integrity and stores in the input buffer.
+ * @param {Object} msg - Input message { type: \"input\", playerId, input, 
+camRot, facingRot, tick, sequenceId }
+ * @returns {boolean} - Whether the input was accepted
+ */
+function processInput(msg) {
+    const {playerId, input, camRot, facingRot, tick, sequenceId} = msg;
+
+    if (!playerId || !sequenceId) {
+        debugLog(`[INPUT] Missing playerId or sequenceId in input`);
+        return false;
+    }
+
+    // Initialize player entry if needed
+    if (!inputBuffers.has(playerId)) {
+        inputBuffers.set(playerId, new Map());
+        lastProcessedSeq.set(playerId, -1);
+    }
+
+    const playerBuffer = inputBuffers.get(playerId);
+    const playerLastSeq = lastProcessedSeq.get(playerId);
+
+    // Sequence validation: accept only if sequenceId > lastProcessedSequenceId
+    if (sequenceId <= playerLastSeq) {
+        // Silent reject - don't reveal validation logic to potential 
+exploiters
+        return false;
+    }
+
+    // Store the input in the buffer with tick and rotation info
+    playerBuffer.set(sequenceId, {
+        tick,
+        input,
+        camRot,
+        facingRot,
+    });
+
+    // Update last processed sequence ID
+    lastProcessedSeq.set(playerId, sequenceId);
+
+    // Clean up old inputs beyond a reasonable window (prevent memory growth)
+    // Keep only inputs within 5 ticks of the current processed sequence
+    const bufferSize = playerBuffer.size;
+    if (bufferSize > 10) {
+        const entries = [...playerBuffer.entries()];
+        // Remove entries older than (current - 5)
+        const cutoffSeq = sequenceId - 5;
+        for (const [seq, entry] of entries) {
+            if (seq < cutoffSeq) {
+                playerBuffer.delete(seq);
+            }
+        }
+    }
+
+    debugLog(`[INPUT] Accepted sequenceId ${sequenceId} for player 
+${playerId}`);
+    return true;
+}
+
+/**
+ * Get all unprocessed inputs for a player up to the given tick.
+ * @param {string} playerId - Player identifier
+ * @param {number} currentTick - Current simulation tick
+ * @returns {Array} - Array of {tick, input, camRot} objects
+ */
+function getUnprocessedInputs(playerId, currentTick) {
+    const playerBuffer = inputBuffers.get(playerId);
+    if (!playerBuffer) return [];
+
+    const unprocessed = [];
+    for (const [seqId, entry] of playerBuffer) {
+        if (entry.tick <= currentTick && !entry.processed) {
+            unprocessed.push(entry);
+            entry.processed = true; // Mark as processed
+        }
+    }
+    return unprocessed;
+}
+
+/**
+ * Convert sequence ID to tick number.
+ * Simple mapping: seqId maps to tick via TICK_RATE.
+ */
+function currentSeqToTick(sequenceId) {
+    return Math.floor(sequenceId / TICK_RATE);
+}
+
+/**
+ * Generate a deterministic hash of player state for change detection.
+ * @param {Array} players - Array of player state objects
+ * @returns {number} - Deterministic hash value
+ */
+function hashState(players) {
+    // Simple deterministic hash of player state for change detection
+    // Includes vel and groundY so small Y changes are detected earlier
+    const sorted = [...players].sort((a, b) => (a.id || 
+\"\").localeCompare(b.id || \"\"));
+    let str = \"\";
+    for (const p of sorted) {
+        str += `${p.id}:${p.pos?.[0]?.toFixed(3)},${p.pos?.[1]?.toFixed(3)},${p
+.pos?.[2]?.toFixed(
+            3
+        )}:${p.vel?.[0]?.toFixed(3)},${p.vel?.[1]?.toFixed(3)},${p.vel?.[2]?.to
+Fixed(3)}:${p.rot}:${p.groundY}:${p.skin}:${JSON.stringify(p.anim)}|`;
+        let hash = 0;
+        for (let i = 0; i < str.length; i++) {
+            hash = ((hash << 5) - hash + str.charCodeAt(i)) | 0;
+        }
+        return hash;
+    }
+}
+
+// ============================================================
+// CLIENT CONNECTION HANDLING
+// ============================================================
+
+wss.on(\"connection\", (ws) => {
+    const clientId = nextClientId++;
+    const playerId = `ws-${clientId}`;
+    clients.set(ws, {
+        id: clientId,
+        playerId,
+        lastSeen: Date.now(),
+        skin: \"egg\", // Default skin is \"egg\" (first in registry)
+    });
+
+    debugLog(`[WS SERVER] Client connected: ${playerId}`);
+
+    // Send welcome message with playerId so client can tag inputs
+    ws.send(encode({type: \"welcome\", playerId}), {binary: true});
+
+    // Tell worker to create a physics body for this player with default skin
+    worker.postMessage({
+        type: \"addPlayer\",
+        playerId,
+        skin: \"egg\",
+    });
+
+    ws.on(\"message\", (data) => {
+        const client = clients.get(ws);
+        if (!client) return;
+        client.lastSeen = Date.now();
+
+        try {
+            const msg = decode(new Uint8Array(data));
+
+            switch (msg.type) {
+                case \"input\": {
+                    // Process deterministic input with sequence validation
+                    const accepted = processInput({
+                        type: \"input\",
+                        playerId,
+                        input: msg.input,
+                        camRot: msg.camRot,
+                        facingRot: msg.facingRot,
+                        tick: msg.tick,
+                        sequenceId: msg.sequenceId,
+                    });
+
+                    if (!accepted) {
+                        // Silent reject - don't reveal validation logic to 
+potential exploiters
+                        return;
+                    }
+
+                    // Forward input to physics worker with sequenceId for 
+deterministic processing
+                    worker.postMessage({
+                        type: \"input\",
+                        playerId,
+                        input: msg.input,
+                        camRot: msg.camRot,
+                        facingRot: msg.facingRot,
+                        tick: msg.tick,
+                        sequenceId: msg.sequenceId,
+                        skin: client.skin,
+                    });
+                    break;
+                }
+
+                case \"pos\": {
+                    // Legacy position handler (teleport) - also used for 
+initial skin on connect
+                    if (msg.skin) {
+                        client.skin = msg.skin;
+                    }
+                    if (msg.pos && msg.force) {
+                        worker.postMessage({
+                            type: \"teleport\",
+                            playerId,
+                            pos: msg.pos,
+                            force: true,
+                        });
+                    }
+                    break;
+                }
+
+                case \"addBot\": {
+                    // Forward addBot to physics worker
+                    worker.postMessage({
+                        type: \"addBot\",
+                        playerId: msg.playerId || `bot-${Date.now()}`,
+                    });
+                    break;
+                }
+
+                case \"ping\": {
+                    ws.send(encode({type: \"pong\", t: msg.t}), {binary: 
+true});
+                    break;
+                }
+            }
+        } catch (e) {
+            debugLog(`[WS SERVER] Message parse error: ${e.message}`);
+        }
+    });
+
+    ws.on(\"close\", () => {
+        const client = clients.get(ws);
+        if (client) {
+            // Clean up input buffer when player disconnects
+            inputBuffers.delete(client.playerId);
+            lastProcessedSeq.delete(client.playerId);
+            worker.postMessage({type: \"removePlayer\", playerId});
+            clients.delete(ws);
+        }
+        debugLog(`[WS SERVER] Client disconnected: ${client ? client.playerId 
+: \"unknown\"}`);
+    });
+
+    ws.on(\"error\", (err) => {
+        debugLog(`[WS SERVER] Client error: ${err.message}`);
+    });
+});"
+
+ ÔØ» src/server/bot-ai.test.js:26:26
+     24|   it('ws-server.js bot AI sends directional input toward target', () 
+=ÔÇª
+     25|     const serverSource = fs.readFileSync(serverPath, 'utf-8');
+     26|     
+expect(serverSource).toMatch(/input.*target|target.*input|camRot.*ÔÇª
+       |                          ^
+     27|   });
+     28| });
+
+ÔÄ»ÔÄ»ÔÄ»ÔÄ»ÔÄ»ÔÄ»ÔÄ»ÔÄ»ÔÄ»ÔÄ»ÔÄ»ÔÄ»ÔÄ»ÔÄ»ÔÄ»ÔÄ»ÔÄ»ÔÄ»ÔÄ»ÔÄ»ÔÄ»ÔÄ»ÔÄ»ÔÄ»[2/7]ÔÄ
+»
+
+ FAIL  src/server/culling-y-interp.test.js > Culling Y snap ÔÇö interpolate on 
+re-entry > ws-server.js tracks last sent Y per viewer per player
+AssertionError: expected '/**\r\n * Authoritative Simulation SeÔÇª' to match 
+/lastY|lastSentY|yHistory|viewerY/
+
+- Expected:
+/lastY|lastSentY|yHistory|viewerY/
+
++ Received:
+"/**
+ * Authoritative Simulation Server ÔÇö Phase 01: Deterministic Input Processing
+ * The server is the sole source of truth for game state, physics, and rule 
+enforcement.
+ * Runs physics in worker_thread at 30Hz, broadcasts snapshots at 20Hz.
+ *
+ * Protocol: ws + msgpackr binary encoding
+ * Port: 9208 (WSS via Nginx on 443 in production)
+ *
+ * Design Goals:
+ * - Deterministic input processing: server ingests timestamped input command 
+buffers
+ * - Sequence integrity validation: reject duplicates/out-of-order inputs
+ * - Spatial partitioning & interest management: bound O(N^2) broadcast 
+complexity
+ * - Delta-compressed state snapshots: per-client relevancy filters
+ */
+import {WebSocketServer} from \"ws\";
+import {Worker} from \"worker_threads\";
+import path from \"path\";
+import {fileURLToPath} from \"url\";
+import {encode, decode} from \"msgpackr\";
+import * as THREE from \"three\";
+import {PLAYER_BASELINE} from \"../src/utils/baseGame.js\";
+import {debugLog} from \"../src/utils/debugLog.js\";
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+
+// ============================================================
+// AUTHORITATIVE SIMULATION ARCHITECTURE
+// ============================================================
+
+// Tick configuration
+const TICK_RATE = 30; // 30Hz physics tick
+const TICK_DURATION = 1 / TICK_RATE; // ~33.3ms per tick
+
+// Input command buffer: stores timestamped inputs per player
+// Format: { playerId -> Map<sequenceId, {tick, input, camRot, facingRot}> }
+const inputBuffers = new Map();
+
+// Last processed sequence ID per player (for duplicate detection)
+// Format: { playerId -> lastProcessedSequenceId }
+const lastProcessedSeq = new Map();
+
+// Physics accumulator for fixed timestep integration
+const physicsAccumulator = { value: 0 };
+
+// --- PHYSICS WORKER (30Hz) ---
+const worker = new Worker(path.join(__dirname, \"physics-worker.mjs\"), {
+    workerData: {PLAYER_BASELINE},
+});
+
+// --- WEBSOCKET SERVER ---
+const wss = new WebSocketServer({port: 9208});
+const clients = new Map(); // ws -> { id, playerId, lastSeen, skin }
+let nextClientId = 0;
+
+// Per-viewer state tracking for change detection
+const viewerState = new Map(); // ws -> { lastHash, lastPlayers }
+
+// ============================================================
+// DETERMINISTIC INPUT PROCESSING
+// ============================================================
+
+/**
+ * Process an incoming input command from a client.
+ * Validates sequence integrity and stores in the input buffer.
+ * @param {Object} msg - Input message { type: \"input\", playerId, input, 
+camRot, facingRot, tick, sequenceId }
+ * @returns {boolean} - Whether the input was accepted
+ */
+function processInput(msg) {
+    const {playerId, input, camRot, facingRot, tick, sequenceId} = msg;
+
+    if (!playerId || !sequenceId) {
+        debugLog(`[INPUT] Missing playerId or sequenceId in input`);
+        return false;
+    }
+
+    // Initialize player entry if needed
+    if (!inputBuffers.has(playerId)) {
+        inputBuffers.set(playerId, new Map());
+        lastProcessedSeq.set(playerId, -1);
+    }
+
+    const playerBuffer = inputBuffers.get(playerId);
+    const playerLastSeq = lastProcessedSeq.get(playerId);
+
+    // Sequence validation: accept only if sequenceId > lastProcessedSequenceId
+    if (sequenceId <= playerLastSeq) {
+        // Silent reject - don't reveal validation logic to potential 
+exploiters
+        return false;
+    }
+
+    // Store the input in the buffer with tick and rotation info
+    playerBuffer.set(sequenceId, {
+        tick,
+        input,
+        camRot,
+        facingRot,
+    });
+
+    // Update last processed sequence ID
+    lastProcessedSeq.set(playerId, sequenceId);
+
+    // Clean up old inputs beyond a reasonable window (prevent memory growth)
+    // Keep only inputs within 5 ticks of the current processed sequence
+    const bufferSize = playerBuffer.size;
+    if (bufferSize > 10) {
+        const entries = [...playerBuffer.entries()];
+        // Remove entries older than (current - 5)
+        const cutoffSeq = sequenceId - 5;
+        for (const [seq, entry] of entries) {
+            if (seq < cutoffSeq) {
+                playerBuffer.delete(seq);
+            }
+        }
+    }
+
+    debugLog(`[INPUT] Accepted sequenceId ${sequenceId} for player 
+${playerId}`);
+    return true;
+}
+
+/**
+ * Get all unprocessed inputs for a player up to the given tick.
+ * @param {string} playerId - Player identifier
+ * @param {number} currentTick - Current simulation tick
+ * @returns {Array} - Array of {tick, input, camRot} objects
+ */
+function getUnprocessedInputs(playerId, currentTick) {
+    const playerBuffer = inputBuffers.get(playerId);
+    if (!playerBuffer) return [];
+
+    const unprocessed = [];
+    for (const [seqId, entry] of playerBuffer) {
+        if (entry.tick <= currentTick && !entry.processed) {
+            unprocessed.push(entry);
+            entry.processed = true; // Mark as processed
+        }
+    }
+    return unprocessed;
+}
+
+/**
+ * Convert sequence ID to tick number.
+ * Simple mapping: seqId maps to tick via TICK_RATE.
+ */
+function currentSeqToTick(sequenceId) {
+    return Math.floor(sequenceId / TICK_RATE);
+}
+
+/**
+ * Generate a deterministic hash of player state for change detection.
+ * @param {Array} players - Array of player state objects
+ * @returns {number} - Deterministic hash value
+ */
+function hashState(players) {
+    // Simple deterministic hash of player state for change detection
+    // Includes vel and groundY so small Y changes are detected earlier
+    const sorted = [...players].sort((a, b) => (a.id || 
+\"\").localeCompare(b.id || \"\"));
+    let str = \"\";
+    for (const p of sorted) {
+        str += `${p.id}:${p.pos?.[0]?.toFixed(3)},${p.pos?.[1]?.toFixed(3)},${p
+.pos?.[2]?.toFixed(
+            3
+        )}:${p.vel?.[0]?.toFixed(3)},${p.vel?.[1]?.toFixed(3)},${p.vel?.[2]?.to
+Fixed(3)}:${p.rot}:${p.groundY}:${p.skin}:${JSON.stringify(p.anim)}|`;
+        let hash = 0;
+        for (let i = 0; i < str.length; i++) {
+            hash = ((hash << 5) - hash + str.charCodeAt(i)) | 0;
+        }
+        return hash;
+    }
+}
+
+// ============================================================
+// CLIENT CONNECTION HANDLING
+// ============================================================
+
+wss.on(\"connection\", (ws) => {
+    const clientId = nextClientId++;
+    const playerId = `ws-${clientId}`;
+    clients.set(ws, {
+        id: clientId,
+        playerId,
+        lastSeen: Date.now(),
+        skin: \"egg\", // Default skin is \"egg\" (first in registry)
+    });
+
+    debugLog(`[WS SERVER] Client connected: ${playerId}`);
+
+    // Send welcome message with playerId so client can tag inputs
+    ws.send(encode({type: \"welcome\", playerId}), {binary: true});
+
+    // Tell worker to create a physics body for this player with default skin
+    worker.postMessage({
+        type: \"addPlayer\",
+        playerId,
+        skin: \"egg\",
+    });
+
+    ws.on(\"message\", (data) => {
+        const client = clients.get(ws);
+        if (!client) return;
+        client.lastSeen = Date.now();
+
+        try {
+            const msg = decode(new Uint8Array(data));
+
+            switch (msg.type) {
+                case \"input\": {
+                    // Process deterministic input with sequence validation
+                    const accepted = processInput({
+                        type: \"input\",
+                        playerId,
+                        input: msg.input,
+                        camRot: msg.camRot,
+                        facingRot: msg.facingRot,
+                        tick: msg.tick,
+                        sequenceId: msg.sequenceId,
+                    });
+
+                    if (!accepted) {
+                        // Silent reject - don't reveal validation logic to 
+potential exploiters
+                        return;
+                    }
+
+                    // Forward input to physics worker with sequenceId for 
+deterministic processing
+                    worker.postMessage({
+                        type: \"input\",
+                        playerId,
+                        input: msg.input,
+                        camRot: msg.camRot,
+                        facingRot: msg.facingRot,
+                        tick: msg.tick,
+                        sequenceId: msg.sequenceId,
+                        skin: client.skin,
+                    });
+                    break;
+                }
+
+                case \"pos\": {
+                    // Legacy position handler (teleport) - also used for 
+initial skin on connect
+                    if (msg.skin) {
+                        client.skin = msg.skin;
+                    }
+                    if (msg.pos && msg.force) {
+                        worker.postMessage({
+                            type: \"teleport\",
+                            playerId,
+                            pos: msg.pos,
+                            force: true,
+                        });
+                    }
+                    break;
+                }
+
+                case \"addBot\": {
+                    // Forward addBot to physics worker
+                    worker.postMessage({
+                        type: \"addBot\",
+                        playerId: msg.playerId || `bot-${Date.now()}`,
+                    });
+                    break;
+                }
+
+                case \"ping\": {
+                    ws.send(encode({type: \"pong\", t: msg.t}), {binary: 
+true});
+                    break;
+                }
+            }
+        } catch (e) {
+            debugLog(`[WS SERVER] Message parse error: ${e.message}`);
+        }
+    });
+
+    ws.on(\"close\", () => {
+        const client = clients.get(ws);
+        if (client) {
+            // Clean up input buffer when player disconnects
+            inputBuffers.delete(client.playerId);
+            lastProcessedSeq.delete(client.playerId);
+            worker.postMessage({type: \"removePlayer\", playerId});
+            clients.delete(ws);
+        }
+        debugLog(`[WS SERVER] Client disconnected: ${client ? client.playerId 
+: \"unknown\"}`);
+    });
+
+    ws.on(\"error\", (err) => {
+        debugLog(`[WS SERVER] Client error: ${err.message}`);
+    });
+});"
+
+ ÔØ» src/server/culling-y-interp.test.js:16:30
+     14|     it("ws-server.js tracks last sent Y per viewer per player", () => 
+{
+     15|         const serverSource = fs.readFileSync(serverPath, "utf-8");
+     16|         
+expect(serverSource).toMatch(/lastY|lastSentY|yHistory|viewerYÔÇª
+       |                              ^
+     17|     });
+     18|
+
+ÔÄ»ÔÄ»ÔÄ»ÔÄ»ÔÄ»ÔÄ»ÔÄ»ÔÄ»ÔÄ»ÔÄ»ÔÄ»ÔÄ»ÔÄ»ÔÄ»ÔÄ»ÔÄ»ÔÄ»ÔÄ»ÔÄ»ÔÄ»ÔÄ»ÔÄ»ÔÄ»ÔÄ»[3/7]ÔÄ
+»
+
+ FAIL  src/server/culling-y-interp.test.js > Culling Y snap ÔÇö interpolate on 
+re-entry > ws-server.js interpolates Y on culling re-entry
+AssertionError: expected '/**\r\n * Authoritative Simulation SeÔÇª' to match 
+/interpolat|lerp|smooth|re-entry|reentÔÇª/
+
+- Expected:
+/interpolat|lerp|smooth|re-entry|reenter/
+
++ Received:
+"/**
+ * Authoritative Simulation Server ÔÇö Phase 01: Deterministic Input Processing
+ * The server is the sole source of truth for game state, physics, and rule 
+enforcement.
+ * Runs physics in worker_thread at 30Hz, broadcasts snapshots at 20Hz.
+ *
+ * Protocol: ws + msgpackr binary encoding
+ * Port: 9208 (WSS via Nginx on 443 in production)
+ *
+ * Design Goals:
+ * - Deterministic input processing: server ingests timestamped input command 
+buffers
+ * - Sequence integrity validation: reject duplicates/out-of-order inputs
+ * - Spatial partitioning & interest management: bound O(N^2) broadcast 
+complexity
+ * - Delta-compressed state snapshots: per-client relevancy filters
+ */
+import {WebSocketServer} from \"ws\";
+import {Worker} from \"worker_threads\";
+import path from \"path\";
+import {fileURLToPath} from \"url\";
+import {encode, decode} from \"msgpackr\";
+import * as THREE from \"three\";
+import {PLAYER_BASELINE} from \"../src/utils/baseGame.js\";
+import {debugLog} from \"../src/utils/debugLog.js\";
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+
+// ============================================================
+// AUTHORITATIVE SIMULATION ARCHITECTURE
+// ============================================================
+
+// Tick configuration
+const TICK_RATE = 30; // 30Hz physics tick
+const TICK_DURATION = 1 / TICK_RATE; // ~33.3ms per tick
+
+// Input command buffer: stores timestamped inputs per player
+// Format: { playerId -> Map<sequenceId, {tick, input, camRot, facingRot}> }
+const inputBuffers = new Map();
+
+// Last processed sequence ID per player (for duplicate detection)
+// Format: { playerId -> lastProcessedSequenceId }
+const lastProcessedSeq = new Map();
+
+// Physics accumulator for fixed timestep integration
+const physicsAccumulator = { value: 0 };
+
+// --- PHYSICS WORKER (30Hz) ---
+const worker = new Worker(path.join(__dirname, \"physics-worker.mjs\"), {
+    workerData: {PLAYER_BASELINE},
+});
+
+// --- WEBSOCKET SERVER ---
+const wss = new WebSocketServer({port: 9208});
+const clients = new Map(); // ws -> { id, playerId, lastSeen, skin }
+let nextClientId = 0;
+
+// Per-viewer state tracking for change detection
+const viewerState = new Map(); // ws -> { lastHash, lastPlayers }
+
+// ============================================================
+// DETERMINISTIC INPUT PROCESSING
+// ============================================================
+
+/**
+ * Process an incoming input command from a client.
+ * Validates sequence integrity and stores in the input buffer.
+ * @param {Object} msg - Input message { type: \"input\", playerId, input, 
+camRot, facingRot, tick, sequenceId }
+ * @returns {boolean} - Whether the input was accepted
+ */
+function processInput(msg) {
+    const {playerId, input, camRot, facingRot, tick, sequenceId} = msg;
+
+    if (!playerId || !sequenceId) {
+        debugLog(`[INPUT] Missing playerId or sequenceId in input`);
+        return false;
+    }
+
+    // Initialize player entry if needed
+    if (!inputBuffers.has(playerId)) {
+        inputBuffers.set(playerId, new Map());
+        lastProcessedSeq.set(playerId, -1);
+    }
+
+    const playerBuffer = inputBuffers.get(playerId);
+    const playerLastSeq = lastProcessedSeq.get(playerId);
+
+    // Sequence validation: accept only if sequenceId > lastProcessedSequenceId
+    if (sequenceId <= playerLastSeq) {
+        // Silent reject - don't reveal validation logic to potential 
+exploiters
+        return false;
+    }
+
+    // Store the input in the buffer with tick and rotation info
+    playerBuffer.set(sequenceId, {
+        tick,
+        input,
+        camRot,
+        facingRot,
+    });
+
+    // Update last processed sequence ID
+    lastProcessedSeq.set(playerId, sequenceId);
+
+    // Clean up old inputs beyond a reasonable window (prevent memory growth)
+    // Keep only inputs within 5 ticks of the current processed sequence
+    const bufferSize = playerBuffer.size;
+    if (bufferSize > 10) {
+        const entries = [...playerBuffer.entries()];
+        // Remove entries older than (current - 5)
+        const cutoffSeq = sequenceId - 5;
+        for (const [seq, entry] of entries) {
+            if (seq < cutoffSeq) {
+                playerBuffer.delete(seq);
+            }
+        }
+    }
+
+    debugLog(`[INPUT] Accepted sequenceId ${sequenceId} for player 
+${playerId}`);
+    return true;
+}
+
+/**
+ * Get all unprocessed inputs for a player up to the given tick.
+ * @param {string} playerId - Player identifier
+ * @param {number} currentTick - Current simulation tick
+ * @returns {Array} - Array of {tick, input, camRot} objects
+ */
+function getUnprocessedInputs(playerId, currentTick) {
+    const playerBuffer = inputBuffers.get(playerId);
+    if (!playerBuffer) return [];
+
+    const unprocessed = [];
+    for (const [seqId, entry] of playerBuffer) {
+        if (entry.tick <= currentTick && !entry.processed) {
+            unprocessed.push(entry);
+            entry.processed = true; // Mark as processed
+        }
+    }
+    return unprocessed;
+}
+
+/**
+ * Convert sequence ID to tick number.
+ * Simple mapping: seqId maps to tick via TICK_RATE.
+ */
+function currentSeqToTick(sequenceId) {
+    return Math.floor(sequenceId / TICK_RATE);
+}
+
+/**
+ * Generate a deterministic hash of player state for change detection.
+ * @param {Array} players - Array of player state objects
+ * @returns {number} - Deterministic hash value
+ */
+function hashState(players) {
+    // Simple deterministic hash of player state for change detection
+    // Includes vel and groundY so small Y changes are detected earlier
+    const sorted = [...players].sort((a, b) => (a.id || 
+\"\").localeCompare(b.id || \"\"));
+    let str = \"\";
+    for (const p of sorted) {
+        str += `${p.id}:${p.pos?.[0]?.toFixed(3)},${p.pos?.[1]?.toFixed(3)},${p
+.pos?.[2]?.toFixed(
+            3
+        )}:${p.vel?.[0]?.toFixed(3)},${p.vel?.[1]?.toFixed(3)},${p.vel?.[2]?.to
+Fixed(3)}:${p.rot}:${p.groundY}:${p.skin}:${JSON.stringify(p.anim)}|`;
+        let hash = 0;
+        for (let i = 0; i < str.length; i++) {
+            hash = ((hash << 5) - hash + str.charCodeAt(i)) | 0;
+        }
+        return hash;
+    }
+}
+
+// ============================================================
+// CLIENT CONNECTION HANDLING
+// ============================================================
+
+wss.on(\"connection\", (ws) => {
+    const clientId = nextClientId++;
+    const playerId = `ws-${clientId}`;
+    clients.set(ws, {
+        id: clientId,
+        playerId,
+        lastSeen: Date.now(),
+        skin: \"egg\", // Default skin is \"egg\" (first in registry)
+    });
+
+    debugLog(`[WS SERVER] Client connected: ${playerId}`);
+
+    // Send welcome message with playerId so client can tag inputs
+    ws.send(encode({type: \"welcome\", playerId}), {binary: true});
+
+    // Tell worker to create a physics body for this player with default skin
+    worker.postMessage({
+        type: \"addPlayer\",
+        playerId,
+        skin: \"egg\",
+    });
+
+    ws.on(\"message\", (data) => {
+        const client = clients.get(ws);
+        if (!client) return;
+        client.lastSeen = Date.now();
+
+        try {
+            const msg = decode(new Uint8Array(data));
+
+            switch (msg.type) {
+                case \"input\": {
+                    // Process deterministic input with sequence validation
+                    const accepted = processInput({
+                        type: \"input\",
+                        playerId,
+                        input: msg.input,
+                        camRot: msg.camRot,
+                        facingRot: msg.facingRot,
+                        tick: msg.tick,
+                        sequenceId: msg.sequenceId,
+                    });
+
+                    if (!accepted) {
+                        // Silent reject - don't reveal validation logic to 
+potential exploiters
+                        return;
+                    }
+
+                    // Forward input to physics worker with sequenceId for 
+deterministic processing
+                    worker.postMessage({
+                        type: \"input\",
+                        playerId,
+                        input: msg.input,
+                        camRot: msg.camRot,
+                        facingRot: msg.facingRot,
+                        tick: msg.tick,
+                        sequenceId: msg.sequenceId,
+                        skin: client.skin,
+                    });
+                    break;
+                }
+
+                case \"pos\": {
+                    // Legacy position handler (teleport) - also used for 
+initial skin on connect
+                    if (msg.skin) {
+                        client.skin = msg.skin;
+                    }
+                    if (msg.pos && msg.force) {
+                        worker.postMessage({
+                            type: \"teleport\",
+                            playerId,
+                            pos: msg.pos,
+                            force: true,
+                        });
+                    }
+                    break;
+                }
+
+                case \"addBot\": {
+                    // Forward addBot to physics worker
+                    worker.postMessage({
+                        type: \"addBot\",
+                        playerId: msg.playerId || `bot-${Date.now()}`,
+                    });
+                    break;
+                }
+
+                case \"ping\": {
+                    ws.send(encode({type: \"pong\", t: msg.t}), {binary: 
+true});
+                    break;
+                }
+            }
+        } catch (e) {
+            debugLog(`[WS SERVER] Message parse error: ${e.message}`);
+        }
+    });
+
+    ws.on(\"close\", () => {
+        const client = clients.get(ws);
+        if (client) {
+            // Clean up input buffer when player disconnects
+            inputBuffers.delete(client.playerId);
+            lastProcessedSeq.delete(client.playerId);
+            worker.postMessage({type: \"removePlayer\", playerId});
+            clients.delete(ws);
+        }
+        debugLog(`[WS SERVER] Client disconnected: ${client ? client.playerId 
+: \"unknown\"}`);
+    });
+
+    ws.on(\"error\", (err) => {
+        debugLog(`[WS SERVER] Client error: ${err.message}`);
+    });
+});"
+
+ ÔØ» src/server/culling-y-interp.test.js:21:30
+     19|     it("ws-server.js interpolates Y on culling re-entry", () => {
+     20|         const serverSource = fs.readFileSync(serverPath, "utf-8");
+     21|         
+expect(serverSource).toMatch(/interpolat|lerp|smooth|re-entry|ÔÇª
+       |                              ^
+     22|     });
+     23| });
+
+ÔÄ»ÔÄ»ÔÄ»ÔÄ»ÔÄ»ÔÄ»ÔÄ»ÔÄ»ÔÄ»ÔÄ»ÔÄ»ÔÄ»ÔÄ»ÔÄ»ÔÄ»ÔÄ»ÔÄ»ÔÄ»ÔÄ»ÔÄ»ÔÄ»ÔÄ»ÔÄ»ÔÄ»[4/7]ÔÄ
+»
+
+ FAIL  src/server/entity-culling.test.js > Entity culling distance-based > 
+ws-server.js filters players per viewer by distance
+AssertionError: expected '/**\r\n * Authoritative Simulation SeÔÇª' to match 
+/filter.*viewer|viewer.*filter|per.*viÔÇª/
+
+- Expected:
+/filter.*viewer|viewer.*filter|per.*viewer|viewer.*per/
+
++ Received:
+"/**
+ * Authoritative Simulation Server ÔÇö Phase 01: Deterministic Input Processing
+ * The server is the sole source of truth for game state, physics, and rule 
+enforcement.
+ * Runs physics in worker_thread at 30Hz, broadcasts snapshots at 20Hz.
+ *
+ * Protocol: ws + msgpackr binary encoding
+ * Port: 9208 (WSS via Nginx on 443 in production)
+ *
+ * Design Goals:
+ * - Deterministic input processing: server ingests timestamped input command 
+buffers
+ * - Sequence integrity validation: reject duplicates/out-of-order inputs
+ * - Spatial partitioning & interest management: bound O(N^2) broadcast 
+complexity
+ * - Delta-compressed state snapshots: per-client relevancy filters
+ */
+import {WebSocketServer} from \"ws\";
+import {Worker} from \"worker_threads\";
+import path from \"path\";
+import {fileURLToPath} from \"url\";
+import {encode, decode} from \"msgpackr\";
+import * as THREE from \"three\";
+import {PLAYER_BASELINE} from \"../src/utils/baseGame.js\";
+import {debugLog} from \"../src/utils/debugLog.js\";
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+
+// ============================================================
+// AUTHORITATIVE SIMULATION ARCHITECTURE
+// ============================================================
+
+// Tick configuration
+const TICK_RATE = 30; // 30Hz physics tick
+const TICK_DURATION = 1 / TICK_RATE; // ~33.3ms per tick
+
+// Input command buffer: stores timestamped inputs per player
+// Format: { playerId -> Map<sequenceId, {tick, input, camRot, facingRot}> }
+const inputBuffers = new Map();
+
+// Last processed sequence ID per player (for duplicate detection)
+// Format: { playerId -> lastProcessedSequenceId }
+const lastProcessedSeq = new Map();
+
+// Physics accumulator for fixed timestep integration
+const physicsAccumulator = { value: 0 };
+
+// --- PHYSICS WORKER (30Hz) ---
+const worker = new Worker(path.join(__dirname, \"physics-worker.mjs\"), {
+    workerData: {PLAYER_BASELINE},
+});
+
+// --- WEBSOCKET SERVER ---
+const wss = new WebSocketServer({port: 9208});
+const clients = new Map(); // ws -> { id, playerId, lastSeen, skin }
+let nextClientId = 0;
+
+// Per-viewer state tracking for change detection
+const viewerState = new Map(); // ws -> { lastHash, lastPlayers }
+
+// ============================================================
+// DETERMINISTIC INPUT PROCESSING
+// ============================================================
+
+/**
+ * Process an incoming input command from a client.
+ * Validates sequence integrity and stores in the input buffer.
+ * @param {Object} msg - Input message { type: \"input\", playerId, input, 
+camRot, facingRot, tick, sequenceId }
+ * @returns {boolean} - Whether the input was accepted
+ */
+function processInput(msg) {
+    const {playerId, input, camRot, facingRot, tick, sequenceId} = msg;
+
+    if (!playerId || !sequenceId) {
+        debugLog(`[INPUT] Missing playerId or sequenceId in input`);
+        return false;
+    }
+
+    // Initialize player entry if needed
+    if (!inputBuffers.has(playerId)) {
+        inputBuffers.set(playerId, new Map());
+        lastProcessedSeq.set(playerId, -1);
+    }
+
+    const playerBuffer = inputBuffers.get(playerId);
+    const playerLastSeq = lastProcessedSeq.get(playerId);
+
+    // Sequence validation: accept only if sequenceId > lastProcessedSequenceId
+    if (sequenceId <= playerLastSeq) {
+        // Silent reject - don't reveal validation logic to potential 
+exploiters
+        return false;
+    }
+
+    // Store the input in the buffer with tick and rotation info
+    playerBuffer.set(sequenceId, {
+        tick,
+        input,
+        camRot,
+        facingRot,
+    });
+
+    // Update last processed sequence ID
+    lastProcessedSeq.set(playerId, sequenceId);
+
+    // Clean up old inputs beyond a reasonable window (prevent memory growth)
+    // Keep only inputs within 5 ticks of the current processed sequence
+    const bufferSize = playerBuffer.size;
+    if (bufferSize > 10) {
+        const entries = [...playerBuffer.entries()];
+        // Remove entries older than (current - 5)
+        const cutoffSeq = sequenceId - 5;
+        for (const [seq, entry] of entries) {
+            if (seq < cutoffSeq) {
+                playerBuffer.delete(seq);
+            }
+        }
+    }
+
+    debugLog(`[INPUT] Accepted sequenceId ${sequenceId} for player 
+${playerId}`);
+    return true;
+}
+
+/**
+ * Get all unprocessed inputs for a player up to the given tick.
+ * @param {string} playerId - Player identifier
+ * @param {number} currentTick - Current simulation tick
+ * @returns {Array} - Array of {tick, input, camRot} objects
+ */
+function getUnprocessedInputs(playerId, currentTick) {
+    const playerBuffer = inputBuffers.get(playerId);
+    if (!playerBuffer) return [];
+
+    const unprocessed = [];
+    for (const [seqId, entry] of playerBuffer) {
+        if (entry.tick <= currentTick && !entry.processed) {
+            unprocessed.push(entry);
+            entry.processed = true; // Mark as processed
+        }
+    }
+    return unprocessed;
+}
+
+/**
+ * Convert sequence ID to tick number.
+ * Simple mapping: seqId maps to tick via TICK_RATE.
+ */
+function currentSeqToTick(sequenceId) {
+    return Math.floor(sequenceId / TICK_RATE);
+}
+
+/**
+ * Generate a deterministic hash of player state for change detection.
+ * @param {Array} players - Array of player state objects
+ * @returns {number} - Deterministic hash value
+ */
+function hashState(players) {
+    // Simple deterministic hash of player state for change detection
+    // Includes vel and groundY so small Y changes are detected earlier
+    const sorted = [...players].sort((a, b) => (a.id || 
+\"\").localeCompare(b.id || \"\"));
+    let str = \"\";
+    for (const p of sorted) {
+        str += `${p.id}:${p.pos?.[0]?.toFixed(3)},${p.pos?.[1]?.toFixed(3)},${p
+.pos?.[2]?.toFixed(
+            3
+        )}:${p.vel?.[0]?.toFixed(3)},${p.vel?.[1]?.toFixed(3)},${p.vel?.[2]?.to
+Fixed(3)}:${p.rot}:${p.groundY}:${p.skin}:${JSON.stringify(p.anim)}|`;
+        let hash = 0;
+        for (let i = 0; i < str.length; i++) {
+            hash = ((hash << 5) - hash + str.charCodeAt(i)) | 0;
+        }
+        return hash;
+    }
+}
+
+// ============================================================
+// CLIENT CONNECTION HANDLING
+// ============================================================
+
+wss.on(\"connection\", (ws) => {
+    const clientId = nextClientId++;
+    const playerId = `ws-${clientId}`;
+    clients.set(ws, {
+        id: clientId,
+        playerId,
+        lastSeen: Date.now(),
+        skin: \"egg\", // Default skin is \"egg\" (first in registry)
+    });
+
+    debugLog(`[WS SERVER] Client connected: ${playerId}`);
+
+    // Send welcome message with playerId so client can tag inputs
+    ws.send(encode({type: \"welcome\", playerId}), {binary: true});
+
+    // Tell worker to create a physics body for this player with default skin
+    worker.postMessage({
+        type: \"addPlayer\",
+        playerId,
+        skin: \"egg\",
+    });
+
+    ws.on(\"message\", (data) => {
+        const client = clients.get(ws);
+        if (!client) return;
+        client.lastSeen = Date.now();
+
+        try {
+            const msg = decode(new Uint8Array(data));
+
+            switch (msg.type) {
+                case \"input\": {
+                    // Process deterministic input with sequence validation
+                    const accepted = processInput({
+                        type: \"input\",
+                        playerId,
+                        input: msg.input,
+                        camRot: msg.camRot,
+                        facingRot: msg.facingRot,
+                        tick: msg.tick,
+                        sequenceId: msg.sequenceId,
+                    });
+
+                    if (!accepted) {
+                        // Silent reject - don't reveal validation logic to 
+potential exploiters
+                        return;
+                    }
+
+                    // Forward input to physics worker with sequenceId for 
+deterministic processing
+                    worker.postMessage({
+                        type: \"input\",
+                        playerId,
+                        input: msg.input,
+                        camRot: msg.camRot,
+                        facingRot: msg.facingRot,
+                        tick: msg.tick,
+                        sequenceId: msg.sequenceId,
+                        skin: client.skin,
+                    });
+                    break;
+                }
+
+                case \"pos\": {
+                    // Legacy position handler (teleport) - also used for 
+initial skin on connect
+                    if (msg.skin) {
+                        client.skin = msg.skin;
+                    }
+                    if (msg.pos && msg.force) {
+                        worker.postMessage({
+                            type: \"teleport\",
+                            playerId,
+                            pos: msg.pos,
+                            force: true,
+                        });
+                    }
+                    break;
+                }
+
+                case \"addBot\": {
+                    // Forward addBot to physics worker
+                    worker.postMessage({
+                        type: \"addBot\",
+                        playerId: msg.playerId || `bot-${Date.now()}`,
+                    });
+                    break;
+                }
+
+                case \"ping\": {
+                    ws.send(encode({type: \"pong\", t: msg.t}), {binary: 
+true});
+                    break;
+                }
+            }
+        } catch (e) {
+            debugLog(`[WS SERVER] Message parse error: ${e.message}`);
+        }
+    });
+
+    ws.on(\"close\", () => {
+        const client = clients.get(ws);
+        if (client) {
+            // Clean up input buffer when player disconnects
+            inputBuffers.delete(client.playerId);
+            lastProcessedSeq.delete(client.playerId);
+            worker.postMessage({type: \"removePlayer\", playerId});
+            clients.delete(ws);
+        }
+        debugLog(`[WS SERVER] Client disconnected: ${client ? client.playerId 
+: \"unknown\"}`);
+    });
+
+    ws.on(\"error\", (err) => {
+        debugLog(`[WS SERVER] Client error: ${err.message}`);
+    });
+});"
+
+ ÔØ» src/server/entity-culling.test.js:22:26
+     20|   it('ws-server.js filters players per viewer by distance', () => {
+     21|     const serverSource = fs.readFileSync(serverPath, 'utf-8');
+     22|     
+expect(serverSource).toMatch(/filter.*viewer|viewer.*filter|per.*vÔÇª
+       |                          ^
+     23|   });
+     24| });
+
+ÔÄ»ÔÄ»ÔÄ»ÔÄ»ÔÄ»ÔÄ»ÔÄ»ÔÄ»ÔÄ»ÔÄ»ÔÄ»ÔÄ»ÔÄ»ÔÄ»ÔÄ»ÔÄ»ÔÄ»ÔÄ»ÔÄ»ÔÄ»ÔÄ»ÔÄ»ÔÄ»ÔÄ»[5/7]ÔÄ
+»
+
+ FAIL  src/server/obstacle-broadcast.test.js > Server obstacle broadcast > 
+ws-server.js can send obstacles to worker
+AssertionError: expected '/**\r\n * Authoritative Simulation SeÔÇª' to contain 
+'"setObstacles"'
+
+- Expected
++ Received
+
+- "setObstacles"
++ /**
++  * Authoritative Simulation Server ÔÇö Phase 01: Deterministic Input 
+Processing
++  * The server is the sole source of truth for game state, physics, and rule 
+enforcement.
++  * Runs physics in worker_thread at 30Hz, broadcasts snapshots at 20Hz.
++  *
++  * Protocol: ws + msgpackr binary encoding
++  * Port: 9208 (WSS via Nginx on 443 in production)
++  *
++  * Design Goals:
++  * - Deterministic input processing: server ingests timestamped input 
+command buffers
++  * - Sequence integrity validation: reject duplicates/out-of-order inputs
++  * - Spatial partitioning & interest management: bound O(N^2) broadcast 
+complexity
++  * - Delta-compressed state snapshots: per-client relevancy filters
++  */
++ import {WebSocketServer} from "ws";
++ import {Worker} from "worker_threads";
++ import path from "path";
++ import {fileURLToPath} from "url";
++ import {encode, decode} from "msgpackr";
++ import * as THREE from "three";
++ import {PLAYER_BASELINE} from "../src/utils/baseGame.js";
++ import {debugLog} from "../src/utils/debugLog.js";
++ 
++ const __filename = fileURLToPath(import.meta.url);
++ const __dirname = path.dirname(__filename);
++ 
++ // ============================================================
++ // AUTHORITATIVE SIMULATION ARCHITECTURE
++ // ============================================================
++ 
++ // Tick configuration
++ const TICK_RATE = 30; // 30Hz physics tick
++ const TICK_DURATION = 1 / TICK_RATE; // ~33.3ms per tick
++ 
++ // Input command buffer: stores timestamped inputs per player
++ // Format: { playerId -> Map<sequenceId, {tick, input, camRot, facingRot}> }
++ const inputBuffers = new Map();
++ 
++ // Last processed sequence ID per player (for duplicate detection)
++ // Format: { playerId -> lastProcessedSequenceId }
++ const lastProcessedSeq = new Map();
++ 
++ // Physics accumulator for fixed timestep integration
++ const physicsAccumulator = { value: 0 };
++ 
++ // --- PHYSICS WORKER (30Hz) ---
++ const worker = new Worker(path.join(__dirname, "physics-worker.mjs"), {
++     workerData: {PLAYER_BASELINE},
++ });
++ 
++ // --- WEBSOCKET SERVER ---
++ const wss = new WebSocketServer({port: 9208});
++ const clients = new Map(); // ws -> { id, playerId, lastSeen, skin }
++ let nextClientId = 0;
++ 
++ // Per-viewer state tracking for change detection
++ const viewerState = new Map(); // ws -> { lastHash, lastPlayers }
++ 
++ // ============================================================
++ // DETERMINISTIC INPUT PROCESSING
++ // ============================================================
++ 
++ /**
++  * Process an incoming input command from a client.
++  * Validates sequence integrity and stores in the input buffer.
++  * @param {Object} msg - Input message { type: "input", playerId, input, 
+camRot, facingRot, tick, sequenceId }
++  * @returns {boolean} - Whether the input was accepted
++  */
++ function processInput(msg) {
++     const {playerId, input, camRot, facingRot, tick, sequenceId} = msg;
++ 
++     if (!playerId || !sequenceId) {
++         debugLog(`[INPUT] Missing playerId or sequenceId in input`);
++         return false;
++     }
++ 
++     // Initialize player entry if needed
++     if (!inputBuffers.has(playerId)) {
++         inputBuffers.set(playerId, new Map());
++         lastProcessedSeq.set(playerId, -1);
++     }
++ 
++     const playerBuffer = inputBuffers.get(playerId);
++     const playerLastSeq = lastProcessedSeq.get(playerId);
++ 
++     // Sequence validation: accept only if sequenceId > 
+lastProcessedSequenceId
++     if (sequenceId <= playerLastSeq) {
++         // Silent reject - don't reveal validation logic to potential 
+exploiters
++         return false;
++     }
++ 
++     // Store the input in the buffer with tick and rotation info
++     playerBuffer.set(sequenceId, {
++         tick,
++         input,
++         camRot,
++         facingRot,
++     });
++ 
++     // Update last processed sequence ID
++     lastProcessedSeq.set(playerId, sequenceId);
++ 
++     // Clean up old inputs beyond a reasonable window (prevent memory growth)
++     // Keep only inputs within 5 ticks of the current processed sequence
++     const bufferSize = playerBuffer.size;
++     if (bufferSize > 10) {
++         const entries = [...playerBuffer.entries()];
++         // Remove entries older than (current - 5)
++         const cutoffSeq = sequenceId - 5;
++         for (const [seq, entry] of entries) {
++             if (seq < cutoffSeq) {
++                 playerBuffer.delete(seq);
++             }
++         }
++     }
++ 
++     debugLog(`[INPUT] Accepted sequenceId ${sequenceId} for player 
+${playerId}`);
++     return true;
++ }
++ 
++ /**
++  * Get all unprocessed inputs for a player up to the given tick.
++  * @param {string} playerId - Player identifier
++  * @param {number} currentTick - Current simulation tick
++  * @returns {Array} - Array of {tick, input, camRot} objects
++  */
++ function getUnprocessedInputs(playerId, currentTick) {
++     const playerBuffer = inputBuffers.get(playerId);
++     if (!playerBuffer) return [];
++ 
++     const unprocessed = [];
++     for (const [seqId, entry] of playerBuffer) {
++         if (entry.tick <= currentTick && !entry.processed) {
++             unprocessed.push(entry);
++             entry.processed = true; // Mark as processed
++         }
++     }
++     return unprocessed;
++ }
++ 
++ /**
++  * Convert sequence ID to tick number.
++  * Simple mapping: seqId maps to tick via TICK_RATE.
++  */
++ function currentSeqToTick(sequenceId) {
++     return Math.floor(sequenceId / TICK_RATE);
++ }
++ 
++ /**
++  * Generate a deterministic hash of player state for change detection.
++  * @param {Array} players - Array of player state objects
++  * @returns {number} - Deterministic hash value
++  */
++ function hashState(players) {
++     // Simple deterministic hash of player state for change detection
++     // Includes vel and groundY so small Y changes are detected earlier
++     const sorted = [...players].sort((a, b) => (a.id || 
+"").localeCompare(b.id || ""));
++     let str = "";
++     for (const p of sorted) {
++         str += `${p.id}:${p.pos?.[0]?.toFixed(3)},${p.pos?.[1]?.toFixed(3)},$
+{p.pos?.[2]?.toFixed(
++             3
++         )}:${p.vel?.[0]?.toFixed(3)},${p.vel?.[1]?.toFixed(3)},${p.vel?.[2]?.
+toFixed(3)}:${p.rot}:${p.groundY}:${p.skin}:${JSON.stringify(p.anim)}|`;
++         let hash = 0;
++         for (let i = 0; i < str.length; i++) {
++             hash = ((hash << 5) - hash + str.charCodeAt(i)) | 0;
++         }
++         return hash;
++     }
++ }
++ 
++ // ============================================================
++ // CLIENT CONNECTION HANDLING
++ // ============================================================
++ 
++ wss.on("connection", (ws) => {
++     const clientId = nextClientId++;
++     const playerId = `ws-${clientId}`;
++     clients.set(ws, {
++         id: clientId,
++         playerId,
++         lastSeen: Date.now(),
++         skin: "egg", // Default skin is "egg" (first in registry)
++     });
++ 
++     debugLog(`[WS SERVER] Client connected: ${playerId}`);
++ 
++     // Send welcome message with playerId so client can tag inputs
++     ws.send(encode({type: "welcome", playerId}), {binary: true});
++ 
++     // Tell worker to create a physics body for this player with default skin
++     worker.postMessage({
++         type: "addPlayer",
++         playerId,
++         skin: "egg",
++     });
++ 
++     ws.on("message", (data) => {
++         const client = clients.get(ws);
++         if (!client) return;
++         client.lastSeen = Date.now();
++ 
++         try {
++             const msg = decode(new Uint8Array(data));
++ 
++             switch (msg.type) {
++                 case "input": {
++                     // Process deterministic input with sequence validation
++                     const accepted = processInput({
++                         type: "input",
++                         playerId,
++                         input: msg.input,
++                         camRot: msg.camRot,
++                         facingRot: msg.facingRot,
++                         tick: msg.tick,
++                         sequenceId: msg.sequenceId,
++                     });
++ 
++                     if (!accepted) {
++                         // Silent reject - don't reveal validation logic to 
+potential exploiters
++                         return;
++                     }
++ 
++                     // Forward input to physics worker with sequenceId for 
+deterministic processing
++                     worker.postMessage({
++                         type: "input",
++                         playerId,
++                         input: msg.input,
++                         camRot: msg.camRot,
++                         facingRot: msg.facingRot,
++                         tick: msg.tick,
++                         sequenceId: msg.sequenceId,
++                         skin: client.skin,
++                     });
++                     break;
++                 }
++ 
++                 case "pos": {
++                     // Legacy position handler (teleport) - also used for 
+initial skin on connect
++                     if (msg.skin) {
++                         client.skin = msg.skin;
++                     }
++                     if (msg.pos && msg.force) {
++                         worker.postMessage({
++                             type: "teleport",
++                             playerId,
++                             pos: msg.pos,
++                             force: true,
++                         });
++                     }
++                     break;
++                 }
++ 
++                 case "addBot": {
++                     // Forward addBot to physics worker
++                     worker.postMessage({
++                         type: "addBot",
++                         playerId: msg.playerId || `bot-${Date.now()}`,
++                     });
++                     break;
++                 }
++ 
++                 case "ping": {
++                     ws.send(encode({type: "pong", t: msg.t}), {binary: 
+true});
++                     break;
++                 }
++             }
++         } catch (e) {
++             debugLog(`[WS SERVER] Message parse error: ${e.message}`);
++         }
++     });
++ 
++     ws.on("close", () => {
++         const client = clients.get(ws);
++         if (client) {
++             // Clean up input buffer when player disconnects
++             inputBuffers.delete(client.playerId);
++             lastProcessedSeq.delete(client.playerId);
++             worker.postMessage({type: "removePlayer", playerId});
++             clients.delete(ws);
++         }
++         debugLog(`[WS SERVER] Client disconnected: ${client ? 
+client.playerId : "unknown"}`);
++     });
++ 
++     ws.on("error", (err) => {
++         debugLog(`[WS SERVER] Client error: ${err.message}`);
++     });
++ });
+
+ ÔØ» src/server/obstacle-broadcast.test.js:28:30
+     26|     it("ws-server.js can send obstacles to worker", () => {
+     27|         const serverSource = fs.readFileSync(serverPath, "utf-8");
+     28|         expect(serverSource).toContain('"setObstacles"');
+       |                              ^
+     29|     });
+     30| });
+
+ÔÄ»ÔÄ»ÔÄ»ÔÄ»ÔÄ»ÔÄ»ÔÄ»ÔÄ»ÔÄ»ÔÄ»ÔÄ»ÔÄ»ÔÄ»ÔÄ»ÔÄ»ÔÄ»ÔÄ»ÔÄ»ÔÄ»ÔÄ»ÔÄ»ÔÄ»ÔÄ»ÔÄ»[6/7]ÔÄ
+»
+
+ FAIL  src/server/obstacle-snapshot.test.js > Obstacle broadcast in snapshots 
+> ws-server.js forwards obstacles to clients in snapshot payload
+AssertionError: expected '/**\r\n * Authoritative Simulation SeÔÇª' to contain 
+'obstacles'
+
+- Expected
++ Received
+
+- obstacles
++ /**
++  * Authoritative Simulation Server ÔÇö Phase 01: Deterministic Input 
+Processing
++  * The server is the sole source of truth for game state, physics, and rule 
+enforcement.
++  * Runs physics in worker_thread at 30Hz, broadcasts snapshots at 20Hz.
++  *
++  * Protocol: ws + msgpackr binary encoding
++  * Port: 9208 (WSS via Nginx on 443 in production)
++  *
++  * Design Goals:
++  * - Deterministic input processing: server ingests timestamped input 
+command buffers
++  * - Sequence integrity validation: reject duplicates/out-of-order inputs
++  * - Spatial partitioning & interest management: bound O(N^2) broadcast 
+complexity
++  * - Delta-compressed state snapshots: per-client relevancy filters
++  */
++ import {WebSocketServer} from "ws";
++ import {Worker} from "worker_threads";
++ import path from "path";
++ import {fileURLToPath} from "url";
++ import {encode, decode} from "msgpackr";
++ import * as THREE from "three";
++ import {PLAYER_BASELINE} from "../src/utils/baseGame.js";
++ import {debugLog} from "../src/utils/debugLog.js";
++ 
++ const __filename = fileURLToPath(import.meta.url);
++ const __dirname = path.dirname(__filename);
++ 
++ // ============================================================
++ // AUTHORITATIVE SIMULATION ARCHITECTURE
++ // ============================================================
++ 
++ // Tick configuration
++ const TICK_RATE = 30; // 30Hz physics tick
++ const TICK_DURATION = 1 / TICK_RATE; // ~33.3ms per tick
++ 
++ // Input command buffer: stores timestamped inputs per player
++ // Format: { playerId -> Map<sequenceId, {tick, input, camRot, facingRot}> }
++ const inputBuffers = new Map();
++ 
++ // Last processed sequence ID per player (for duplicate detection)
++ // Format: { playerId -> lastProcessedSequenceId }
++ const lastProcessedSeq = new Map();
++ 
++ // Physics accumulator for fixed timestep integration
++ const physicsAccumulator = { value: 0 };
++ 
++ // --- PHYSICS WORKER (30Hz) ---
++ const worker = new Worker(path.join(__dirname, "physics-worker.mjs"), {
++     workerData: {PLAYER_BASELINE},
++ });
++ 
++ // --- WEBSOCKET SERVER ---
++ const wss = new WebSocketServer({port: 9208});
++ const clients = new Map(); // ws -> { id, playerId, lastSeen, skin }
++ let nextClientId = 0;
++ 
++ // Per-viewer state tracking for change detection
++ const viewerState = new Map(); // ws -> { lastHash, lastPlayers }
++ 
++ // ============================================================
++ // DETERMINISTIC INPUT PROCESSING
++ // ============================================================
++ 
++ /**
++  * Process an incoming input command from a client.
++  * Validates sequence integrity and stores in the input buffer.
++  * @param {Object} msg - Input message { type: "input", playerId, input, 
+camRot, facingRot, tick, sequenceId }
++  * @returns {boolean} - Whether the input was accepted
++  */
++ function processInput(msg) {
++     const {playerId, input, camRot, facingRot, tick, sequenceId} = msg;
++ 
++     if (!playerId || !sequenceId) {
++         debugLog(`[INPUT] Missing playerId or sequenceId in input`);
++         return false;
++     }
++ 
++     // Initialize player entry if needed
++     if (!inputBuffers.has(playerId)) {
++         inputBuffers.set(playerId, new Map());
++         lastProcessedSeq.set(playerId, -1);
++     }
++ 
++     const playerBuffer = inputBuffers.get(playerId);
++     const playerLastSeq = lastProcessedSeq.get(playerId);
++ 
++     // Sequence validation: accept only if sequenceId > 
+lastProcessedSequenceId
++     if (sequenceId <= playerLastSeq) {
++         // Silent reject - don't reveal validation logic to potential 
+exploiters
++         return false;
++     }
++ 
++     // Store the input in the buffer with tick and rotation info
++     playerBuffer.set(sequenceId, {
++         tick,
++         input,
++         camRot,
++         facingRot,
++     });
++ 
++     // Update last processed sequence ID
++     lastProcessedSeq.set(playerId, sequenceId);
++ 
++     // Clean up old inputs beyond a reasonable window (prevent memory growth)
++     // Keep only inputs within 5 ticks of the current processed sequence
++     const bufferSize = playerBuffer.size;
++     if (bufferSize > 10) {
++         const entries = [...playerBuffer.entries()];
++         // Remove entries older than (current - 5)
++         const cutoffSeq = sequenceId - 5;
++         for (const [seq, entry] of entries) {
++             if (seq < cutoffSeq) {
++                 playerBuffer.delete(seq);
++             }
++         }
++     }
++ 
++     debugLog(`[INPUT] Accepted sequenceId ${sequenceId} for player 
+${playerId}`);
++     return true;
++ }
++ 
++ /**
++  * Get all unprocessed inputs for a player up to the given tick.
++  * @param {string} playerId - Player identifier
++  * @param {number} currentTick - Current simulation tick
++  * @returns {Array} - Array of {tick, input, camRot} objects
++  */
++ function getUnprocessedInputs(playerId, currentTick) {
++     const playerBuffer = inputBuffers.get(playerId);
++     if (!playerBuffer) return [];
++ 
++     const unprocessed = [];
++     for (const [seqId, entry] of playerBuffer) {
++         if (entry.tick <= currentTick && !entry.processed) {
++             unprocessed.push(entry);
++             entry.processed = true; // Mark as processed
++         }
++     }
++     return unprocessed;
++ }
++ 
++ /**
++  * Convert sequence ID to tick number.
++  * Simple mapping: seqId maps to tick via TICK_RATE.
++  */
++ function currentSeqToTick(sequenceId) {
++     return Math.floor(sequenceId / TICK_RATE);
++ }
++ 
++ /**
++  * Generate a deterministic hash of player state for change detection.
++  * @param {Array} players - Array of player state objects
++  * @returns {number} - Deterministic hash value
++  */
++ function hashState(players) {
++     // Simple deterministic hash of player state for change detection
++     // Includes vel and groundY so small Y changes are detected earlier
++     const sorted = [...players].sort((a, b) => (a.id || 
+"").localeCompare(b.id || ""));
++     let str = "";
++     for (const p of sorted) {
++         str += `${p.id}:${p.pos?.[0]?.toFixed(3)},${p.pos?.[1]?.toFixed(3)},$
+{p.pos?.[2]?.toFixed(
++             3
++         )}:${p.vel?.[0]?.toFixed(3)},${p.vel?.[1]?.toFixed(3)},${p.vel?.[2]?.
+toFixed(3)}:${p.rot}:${p.groundY}:${p.skin}:${JSON.stringify(p.anim)}|`;
++         let hash = 0;
++         for (let i = 0; i < str.length; i++) {
++             hash = ((hash << 5) - hash + str.charCodeAt(i)) | 0;
++         }
++         return hash;
++     }
++ }
++ 
++ // ============================================================
++ // CLIENT CONNECTION HANDLING
++ // ============================================================
++ 
++ wss.on("connection", (ws) => {
++     const clientId = nextClientId++;
++     const playerId = `ws-${clientId}`;
++     clients.set(ws, {
++         id: clientId,
++         playerId,
++         lastSeen: Date.now(),
++         skin: "egg", // Default skin is "egg" (first in registry)
++     });
++ 
++     debugLog(`[WS SERVER] Client connected: ${playerId}`);
++ 
++     // Send welcome message with playerId so client can tag inputs
++     ws.send(encode({type: "welcome", playerId}), {binary: true});
++ 
++     // Tell worker to create a physics body for this player with default skin
++     worker.postMessage({
++         type: "addPlayer",
++         playerId,
++         skin: "egg",
++     });
++ 
++     ws.on("message", (data) => {
++         const client = clients.get(ws);
++         if (!client) return;
+
+ Test Files  5 failed | 11 passed (16)
+      Tests  7 failed | 46 passed (53)
+   Start at  18:00:10
+   Duration  3.41s (environment 95%, transform 2%, worker 1%, import 1%, tests 1%)
+
++         client.lastSeen = Date.now();
++ 
++         try {
++             const msg = decode(new Uint8Array(data));
++ 
++             switch (msg.type) {
++                 case "input": {
++                     // Process deterministic input with sequence validation
++                     const accepted = processInput({
++                         type: "input",
++                         playerId,
++                         input: msg.input,
++                         camRot: msg.camRot,
++                         facingRot: msg.facingRot,
++                         tick: msg.tick,
++                         sequenceId: msg.sequenceId,
++                     });
++ 
++                     if (!accepted) {
++                         // Silent reject - don't reveal validation logic to 
+potential exploiters
++                         return;
++                     }
++ 
++                     // Forward input to physics worker with sequenceId for 
+deterministic processing
++                     worker.postMessage({
++                         type: "input",
++                         playerId,
++                         input: msg.input,
++                         camRot: msg.camRot,
++                         facingRot: msg.facingRot,
++                         tick: msg.tick,
++                         sequenceId: msg.sequenceId,
++                         skin: client.skin,
++                     });
++                     break;
++                 }
++ 
++                 case "pos": {
++                     // Legacy position handler (teleport) - also used for 
+initial skin on connect
++                     if (msg.skin) {
++                         client.skin = msg.skin;
++                     }
++                     if (msg.pos && msg.force) {
++                         worker.postMessage({
++                             type: "teleport",
++                             playerId,
++                             pos: msg.pos,
++                             force: true,
++                         });
++                     }
++                     break;
++                 }
++ 
++                 case "addBot": {
++                     // Forward addBot to physics worker
++                     worker.postMessage({
++                         type: "addBot",
++                         playerId: msg.playerId || `bot-${Date.now()}`,
++                     });
++                     break;
++                 }
++ 
++                 case "ping": {
++                     ws.send(encode({type: "pong", t: msg.t}), {binary: 
+true});
++                     break;
++                 }
++             }
++         } catch (e) {
++             debugLog(`[WS SERVER] Message parse error: ${e.message}`);
++         }
++     });
++ 
++     ws.on("close", () => {
++         const client = clients.get(ws);
++         if (client) {
++             // Clean up input buffer when player disconnects
++             inputBuffers.delete(client.playerId);
++             lastProcessedSeq.delete(client.playerId);
++             worker.postMessage({type: "removePlayer", playerId});
++             clients.delete(ws);
++         }
++         debugLog(`[WS SERVER] Client disconnected: ${client ? 
+client.playerId : "unknown"}`);
++     });
++ 
++     ws.on("error", (err) => {
++         debugLog(`[WS SERVER] Client error: ${err.message}`);
++     });
++ });
+
+ ÔØ» src/server/obstacle-snapshot.test.js:24:26
+     22|   it('ws-server.js forwards obstacles to clients in snapshot 
+payload',ÔÇª
+     23|     const serverSource = fs.readFileSync(serverPath, 'utf-8');
+     24|     expect(serverSource).toContain('obstacles');
+       |                          ^
+     25|   });
+     26| });
+
+ÔÄ»ÔÄ»ÔÄ»ÔÄ»ÔÄ»ÔÄ»ÔÄ»ÔÄ»ÔÄ»ÔÄ»ÔÄ»ÔÄ»ÔÄ»ÔÄ»ÔÄ»ÔÄ»ÔÄ»ÔÄ»ÔÄ»ÔÄ»ÔÄ»ÔÄ»ÔÄ»ÔÄ»[7/7]ÔÄ
+»
+

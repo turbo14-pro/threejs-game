@@ -4,6 +4,8 @@ import {useRef} from "react";
 import * as THREE from "three";
 import {debugLog} from "../../utils/debugLog.js";
 
+debugLog("lights", "LightFollower loaded");
+
 /**
  * LightFollower
  *
@@ -31,6 +33,7 @@ export default function LightFollower({lightRef, playerBodyRef}) {
     const targetPos = new THREE.Vector3();
     const clampedTarget = new THREE.Vector3();
     const currentLightRef = useRef(null);
+    const prevPosRef = useRef(new THREE.Vector3(0, 0, 0));
 
     useFrame(() => {
         const light = lightRef?.current;
@@ -59,16 +62,10 @@ export default function LightFollower({lightRef, playerBodyRef}) {
         const storePos = useGameStore.getState().player.position;
         if (storePos && Number.isFinite(storePos.x) && Number.isFinite(storePos.y) && Number.isFinite(storePos.z)) {
             pos = new THREE.Vector3(storePos.x, storePos.y, storePos.z);
-            debugLog("Lights", "storePos; pos=", {
-                pos,
-            });
         } else if (playerBodyRef?.current) {
             const translation = playerBodyRef.current.translation();
             if (Number.isFinite(translation[0]) && Number.isFinite(translation[1]) && Number.isFinite(translation[2])) {
                 pos = new THREE.Vector3(translation[0], translation[1], translation[2]);
-                debugLog("Lights", "playerBodyRef.current.translation(); pos=", {
-                    pos,
-                });
             }
         }
 
@@ -88,6 +85,19 @@ export default function LightFollower({lightRef, playerBodyRef}) {
         // Target the player directly so the shadow frustum centers on them.
         light.target.position.copy(pos);
         light.target.updateMatrixWorld(true);
+
+        // Only log when light position changes (compare with previous frame)
+        const prevPos = prevPosRef.current;
+        const hasMoved = pos.distanceTo(prevPos) > 0.01;
+        if (hasMoved) {
+            debugLog("lights", "Light moved! pos=", {
+                x: pos.x.toFixed(2),
+                y: pos.y.toFixed(2),
+                z: pos.z.toFixed(2),
+            });
+            // Update previous position
+            prevPos.copy(pos);
+        }
 
         if (light.shadow?.camera) {
             light.shadow.camera.updateProjectionMatrix();
