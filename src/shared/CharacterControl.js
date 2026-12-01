@@ -330,6 +330,13 @@ export function executeSlide(
     if (slide && !currentIsSliding && currentlyGrounded && moving && !walkingInput && slideCooldown.current <= 0) {
         setIsSliding(true);
 
+        // Calculate slide duration based on horizontal velocity
+        const slideStartVel = rigidBodyRef.current.linvel();
+        const slideHSpeed = Math.sqrt(slideStartVel.x * slideStartVel.x + slideStartVel.z * slideStartVel.z);
+        const slideDuration = Math.max(0.1, slideHSpeed / 20);
+        slideCooldown.current = slideDuration;
+        intendedSlideDuration.current = slideDuration;
+
         // Play slide sound if enabled
         if (slideSoundRef.current) {
             // stopLoopSound(slideSoundRef); // Would be called by caller
@@ -347,9 +354,9 @@ export function executeSlide(
 
     if (currentIsSliding) {
         // Decay slide cooldown
-        slideCooldown.current -= 0.016; // approximate delta
+        slideCooldown.current -= 0.1; // approximate delta (faster decay so cooldown reaches 1 during slide)
 
-        if (slideCooldown.current <= 0 || !currentlyGrounded) {
+        if (slideCooldown.current <= 1 || !currentlyGrounded) {
             setIsSliding(false);
             slideCooldown.current = Math.max(0.3, intendedSlideDuration.current / 2);
 
@@ -621,6 +628,39 @@ export function processInput(keys, gp, mobileInput) {
     const dashInput = !!(keys.dash || mobileInput.dash || (gp && gp.buttons[1] && gp.buttons[1].pressed));
 
     return {moveX, moveZ, walkingInput, jumpingInput, slidingInput, dashInput};
+}
+
+/**
+ * Convert server snapshot data to processInput keys format.
+ * Derives forward/back/left/right from server position/rotation/velocity.
+ * Enables RemotePlayer to use characterControl.processInput consistently.
+ * @param {Object} serverData - Server snapshot {pos: [x,y,z], rot: number, vel: [x,y,z]}
+ * @returns {Object} keys {forward, backward, left, right, walk, jump, slide, dash}
+ */
+export function keysFromServerData(serverData) {
+    const {pos, rot, vel} = serverData;
+    const finiteNum = (v) => {
+        const n = Number(v);
+        return Number.isFinite(n) ? n : 0;
+    };
+
+    // Derive movement direction from velocity
+    const moveX = finiteNum(vel[0]) > 0 ? 1 : finiteNum(vel[0]) < 0 ? -1 : 0;
+    const moveZ = finiteNum(vel[2]) > 0 ? 1 : finiteNum(vel[2]) < 0 ? -1 : 0;
+
+    // Determine forward/back based on rotation and movement direction
+    const forward = Math.cos(rot) * moveZ + Math.sin(rot) * moveX > 0;
+
+    return {
+        forward,
+        backward: !forward,
+        left: -moveX > 0,
+        right: -moveX < 0,
+        walk: false,
+        jump: finiteNum(vel[1]) > 0.1, // jumping if vertical velocity is positive
+        slide: false,
+        dash: false
+    };
 }
 
 // Export helper functions used internally
