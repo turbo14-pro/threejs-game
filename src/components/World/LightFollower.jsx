@@ -71,6 +71,7 @@ export default function LightFollower({lightRef, playerBodyRef}) {
                 light.shadow.camera.updateProjectionMatrix();
                 light.shadow.needsUpdate = true;
             }
+            gl.shadowMap.autoUpdate = true;
             gl.shadowMap.needsUpdate = true;
         }
 
@@ -116,6 +117,15 @@ export default function LightFollower({lightRef, playerBodyRef}) {
         // Target the player directly so the shadow frustum centers on them.
         light.target.position.copy(pos);
         light.target.updateMatrixWorld(true);
+
+        // Force the shadow map to re-render every frame. The light (and its shadow
+        // camera) move with the player, so the cached shadow map is only valid for the
+        // position it was first rendered at. Relying on autoUpdate alone leaves a stale
+        // map after the player changes height (e.g. jumping from the lobby platform down
+        // to the arena floor): the floor then shows no shadows until the map is
+        // regenerated. Flagging needsUpdate every frame guarantees the floor always
+        // samples a shadow map rendered from the light's current position.
+        gl.shadowMap.needsUpdate = true;
 
         // Only log when light position changes (compare with previous frame)
         const prevPos = prevPosRef.current;

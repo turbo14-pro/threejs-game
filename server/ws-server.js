@@ -42,7 +42,7 @@ const inputBuffers = new Map();
 const lastProcessedSeq = new Map();
 
 // Physics accumulator for fixed timestep integration
-const physicsAccumulator = { value: 0 };
+const physicsAccumulator = {value: 0};
 
 // --- PHYSICS WORKER (30Hz) ---
 const worker = new Worker(path.join(__dirname, "physics-worker.mjs"), {
@@ -160,7 +160,9 @@ function hashState(players) {
     for (const p of sorted) {
         str += `${p.id}:${p.pos?.[0]?.toFixed(3)},${p.pos?.[1]?.toFixed(3)},${p.pos?.[2]?.toFixed(
             3
-        )}:${p.vel?.[0]?.toFixed(3)},${p.vel?.[1]?.toFixed(3)},${p.vel?.[2]?.toFixed(3)}:${p.rot}:${p.groundY}:${p.skin}:${JSON.stringify(p.anim)}|`;
+        )}:${p.vel?.[0]?.toFixed(3)},${p.vel?.[1]?.toFixed(3)},${p.vel?.[2]?.toFixed(3)}:${p.rot}:${p.groundY}:${
+            p.skin
+        }:${JSON.stringify(p.anim)}|`;
         let hash = 0;
         for (let i = 0; i < str.length; i++) {
             hash = ((hash << 5) - hash + str.charCodeAt(i)) | 0;
@@ -227,7 +229,7 @@ function calculatePVS(observerPos, observerPlayerId, maxRadius = INTEREST_RADIUS
 
     if (playerBVH) {
         playerBVH.shapecast({
-            intersectsBounds: bvhBox => bvhBox.intersectsBox(box) ? INTERSECTED : NOT_INTERSECTED,
+            intersectsBounds: (bvhBox) => (bvhBox.intersectsBox(box) ? INTERSECTED : NOT_INTERSECTED),
             intersectsPoint: (point, index) => {
                 const pid = bvhPlayerIds[index];
                 if (pid) candidateIds.add(pid);
@@ -268,11 +270,11 @@ function calculatePVS(observerPos, observerPlayerId, maxRadius = INTEREST_RADIUS
 function updatePVSForViewer(ws) {
     const client = clients.get(ws);
     if (!client) return;
-    
+
     const playerId = client.playerId;
     const observerPos = playerPositions.get(playerId);
     if (!observerPos || observerPos.length !== 3) return;
-    
+
     const pvs = calculatePVS(new THREE.Vector3(observerPos[0], observerPos[1], observerPos[2]), playerId);
     pvsSets.set(ws, pvs);
 }
