@@ -1,4 +1,4 @@
-import React from "react";
+import React, {useRef} from "react";
 import {Physics} from "@react-three/rapier";
 import {useGameStore} from "../store/useGameStore";
 import EnvironmentSetup from "./World/EnvironmentSetup.jsx";
@@ -17,10 +17,12 @@ import MusicPlayer from "./World/MusicPlayer.jsx";
 export default function GameCanvas({sendUpdate}) {
     const gameState = useGameStore((state) => state.game.state);
     const physicsDebug = useGameStore((state) => state.settings.physicsDebug);
+    // Shared ref so LightFollower can read the player's physics position directly.
+    const rigidBodyRef = useRef();
 
     return (
         <>
-            <EnvironmentSetup />
+            <EnvironmentSetup rigidBodyRef={rigidBodyRef} />
             <SoundListener />
             <AmbientBed />
             <AmbientSFX />
@@ -33,7 +35,7 @@ export default function GameCanvas({sendUpdate}) {
                 <BotPlayers />
                 {gameState === "PLAYING" ? (
                     <>
-                        <PlayerController sendUpdate={sendUpdate} />
+                        <PlayerController sendUpdate={sendUpdate} rigidBodyRef={rigidBodyRef} />
                         <RemotePlayers />
                     </>
                 ) : (

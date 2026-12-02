@@ -86,8 +86,11 @@ function snapTranslation(t) {
     }
 }
 
-export default function PlayerController({sendUpdate}) {
-    const rigidBodyRef = useRef();
+export default function PlayerController({sendUpdate, rigidBodyRef: sharedBodyRef}) {
+    // Use the shared ref from GameCanvas (so LightFollower can read the body)
+    // when provided; otherwise fall back to a local ref.
+    const localBodyRef = useRef();
+    const rigidBodyRef = sharedBodyRef || localBodyRef;
     const playerGroupRef = useRef();
     const {camera, gl} = useThree();
     const {world, rapier} = useRapier();

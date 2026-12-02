@@ -86,13 +86,13 @@ export default function Effects() {
 
                 {settings.ssao && (
                     <N8AO
-                        aoRadius={2}
+                        aoRadius={4}
                         aoSamples={16}
-                        denoiseSamples={4}
-                        denoiseRadius={8}
-                        distanceFalloff={1}
-                        intensity={1.5}
-                        color="black"
+                        denoiseSamples={2}
+                        denoiseRadius={6}
+                        distanceFalloff={2}
+                        intensity={2}
+                        color="#2b1c00"
                     />
                 )}
                 <RippleEffect />
@@ -124,7 +124,7 @@ export default function Effects() {
                     />
                 )}
 
-                {settings.vignette && <Vignette eskil={false} offset={0} darkness={1} />}
+                {settings.vignette && <Vignette eskil={false} offset={0} darkness={0.5} />}
 
                 {settings.grain && <Noise opacity={0.02} blendFunction={BlendFunction.OVERLAY} />}
 

@@ -5,33 +5,37 @@ import {useThree} from "@react-three/fiber";
 import {useGameStore} from "../../store/useGameStore";
 import LightFollower from "./LightFollower";
 
-export default function EnvironmentSetup() {
-    const {scene} = useThree();
+export default function EnvironmentSetup({rigidBodyRef}) {
+    const {scene, gl} = useThree();
     const texture = useTexture("skybox/skybox-kitchen.webp");
     const settings = useGameStore((state) => state.settings);
     // Sun ref handed to LightFollower, which moves it each frame so it stays
     // 50 m above and 50 m north-east of the player.
     const sunLightRef = useRef(null);
-    const playerBodyRef = useRef(null);
-
+    // Pass the STABLE rigidBodyRef straight to LightFollower (do not copy
+    // .current at render time — EnvironmentSetup renders before the player's
+    // <RigidBody> mounts, so a render-time copy is permanently null on cold load).
     const cabinetColor = useMemo(() => new THREE.Color("#cfc1ad"), []);
 
-    // Shadow quality settings - camera size, map resolution, and bias per tier
-    // Tighter camera = higher texel density = less banding
+    // Shadow quality settings - camera size, map resolution, and bias per tier.
+    // The light follows the player (~50 m away), so the shadow camera only needs a
+    // tight frustum around the player. Tighter camera = higher texel density =
+    // sharper, more visible shadows (a ±1024 m frustum at 4096² is only ~2 texels/m,
+    // which reads as an invisible blur on the bright arena floor).
     const shadowConfig = useMemo(() => {
         switch (settings.shadowQuality) {
             case "None":
                 return {enabled: false, size: 0, cameraSize: 0, bias: 0, normalBias: 0};
             case "Low":
-                return {enabled: true, size: 512, cameraSize: 300, bias: -0.002, normalBias: 0.03, radius: 1};
+                return {enabled: true, size: 512, cameraSize: 50, bias: -0.0005, normalBias: 0.02, radius: 1};
             case "Medium":
-                return {enabled: true, size: 1024, cameraSize: 512, bias: -0.0, normalBias: 0.0, radius: 0};
+                return {enabled: true, size: 1024, cameraSize: 40, bias: -0.0005, normalBias: 0.02, radius: 0};
             case "High":
-                return {enabled: true, size: 2048, cameraSize: 512, bias: -0.0, normalBias: 0.0, radius: 0.25};
+                return {enabled: true, size: 2048, cameraSize: 30, bias: -0.0005, normalBias: 0.02, radius: 0.25};
             case "Ultra":
-                return {enabled: true, size: 4096, cameraSize: 1024, bias: 0.001, normalBias: 0, radius: 5};
+                return {enabled: true, size: 4096, cameraSize: 25, bias: -0.0005, normalBias: 0.02, radius: 0.25};
             default:
-                return {enabled: true, size: 1024, cameraSize: 500, bias: -0.001, normalBias: 0.02};
+                return {enabled: true, size: 1024, cameraSize: 40, bias: -0.0005, normalBias: 0.02};
         }
     }, [settings.shadowQuality]);
 
@@ -68,9 +72,30 @@ export default function EnvironmentSetup() {
         }
     }, [settings.skybox, scene, cabinetColor]);
 
+    // Force all materials to recompile WITH shadow support once the light and arena
+    // are mounted. On a cold load the arena floor (mounted immediately) can compile its
+    // shader before the shadow-casting directional light is active, so it never samples
+    // the shadow map — the character (mounted later, on PLAYING) compiles with shadows,
+    // which is why "shadow on character, not floor". An HMR save recompiles every
+    // material, which is why shadows appear after an edit. This reproduces that once.
+    useEffect(() => {
+        const id = setTimeout(() => {
+            scene.traverse((object) => {
+                if (object.isMesh && object.material) {
+                    const materials = Array.isArray(object.material) ? object.material : [object.material];
+                    materials.forEach((material) => {
+                        material.needsUpdate = true;
+                    });
+                }
+            });
+            if (gl.shadowMap) gl.shadowMap.needsUpdate = true;
+        }, 500);
+        return () => clearTimeout(id);
+    }, [scene, gl]);
+
     return (
         <>
-            <hemisphereLight args={["#a2aab7", "#1f2525", 1.5]} />
+            <hemisphereLight args={["#a2aab7", "#1f2525", 0.7]} />
 
             {/* Single shadow-casting directional light — always mounted, castShadow toggled.
      Key forces remount when quality tier changes (recreates shadow map properly).
@@ -90,13 +115,13 @@ export default function EnvironmentSetup() {
                 shadow-camera-top={shadowCameraSize}
                 shadow-camera-bottom={-shadowCameraSize}
                 shadow-camera-near={1}
-                shadow-camera-far={shadowCameraSize + 200}
+                shadow-camera-far={5000}
                 shadow-bias={shadowBias}
                 shadow-normalBias={shadowNormalBias}
                 shadow-radius={shadowRadius}
             />
             {/* Keeps the sun rigged to the player every frame */}
-            <LightFollower lightRef={sunLightRef} playerBodyRef={playerBodyRef} />
+            <LightFollower lightRef={sunLightRef} playerBodyRef={rigidBodyRef} />
 
             <directionalLight
                 position={[-150, 200, -300]}
