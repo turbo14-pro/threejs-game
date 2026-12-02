@@ -638,7 +638,7 @@ export const useGameStore = create(
                     // Re-initialize player.position (not persisted) so LightFollower
                     // can track the player from the first frame after reload.
                     if (state.player && !state.player.position) {
-                        state.player.position = { x: 0, y: 0, z: 0 };
+                        state.player.position = {x: 0, y: 0, z: 0};
                     }
                     try {
                         soundManager?.setMasterVolume?.(state.audio.masterVolume);

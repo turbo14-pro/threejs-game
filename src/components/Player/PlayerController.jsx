@@ -90,8 +90,9 @@ function snapTranslation(t) {
     }
 }
 
-export default function PlayerController({sendUpdate}) {
-    const rigidBodyRef = useRef();
+export default function PlayerController({sendUpdate, rigidBodyRef:rigidBodyRefProp}) {
+    // Use externally provided rigidBodyRef if available, otherwise create our own
+    const rigidBodyRef = rigidBodyRefProp || useRef();
     const playerGroupRef = useRef();
     const {camera, gl} = useThree();
     const {world, rapier} = useRapier();
@@ -691,6 +692,10 @@ export default function PlayerController({sendUpdate}) {
         setLocalPlayerWorldPos(translation);
         // Share the same snapshot with the store so the sun rig can follow the player
         useGameStore.getState().setPlayerPosition(translation);
+        debugLog(
+            "position",
+            `Player position: (${translation.x.toFixed(2)}, ${translation.y.toFixed(2)}, ${translation.z.toFixed(2)})`
+        );
         // Publish horizontal velocity so CPU bots can run a Newtonian impact resolution
         // (who's driving into whom) instead of blindly knocking back whatever they touch.
         if (Number.isFinite(worldVelocityRef.current?.x) && Number.isFinite(worldVelocityRef.current?.z)) {

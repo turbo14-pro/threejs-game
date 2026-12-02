@@ -23,3 +23,9 @@
 - [light-follower-pos-initialization-fix] Fixed LightFollower.jsx - ensured pos variable is initialized before any debug logging or store/body ref reads. The variable `let pos = new THREE.Vector3(0, 0, 0);` is now declared first, before reading from Zustand store or falling back to playerBodyRef.translation().
 
 - [light-follower-movement-debug-log] Added movement-detection debug logging to LightFollower.jsx - only logs when light position changes (pos.distanceTo(prevPos) > 0.01), preventing spam when position is static
+
+- [player-position-flow-assessment] Assessed player position flow: PlayerController calls useGameStore.getState().setPlayerPosition(translation) every frame after obtaining translation from Rapier physics. LightFollower reads from useGameStore.getState().player.position each frame. The debug logs added will reveal if store is being updated or if there's a timing/initialization issue. Recommend keeping LightFollower retrieving from store (existing pattern) but enhancing debug output to diagnose any issues.
+
+- [player-position-retrieval-options] User requests 5 ways to retrieve player position for LightFollower. Current store-based approach not working - debug shows Null/Undefined. Need to present 5 alternative approaches with analysis.
+
+- [advanced-player-position-analysis] User wants advanced analysis - cease current debug strategies, analyze codebase communication patterns for player position, eliminate non-working options, provide real alternatives with code examples

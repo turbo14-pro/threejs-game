@@ -18,6 +18,7 @@ import path from "path";
 import {fileURLToPath} from "url";
 import {encode, decode} from "msgpackr";
 import * as THREE from "three";
+import {PointsBVH, INTERSECTED, NOT_INTERSECTED} from "three-mesh-bvh";
 import {PLAYER_BASELINE} from "../src/utils/baseGame.js";
 import {debugLog} from "../src/utils/debugLog.js";
 
@@ -175,13 +176,13 @@ function hashState(players) {
 // Entity culling: interest radius (units) — only send players within this distance
 const INTEREST_RADIUS = 200;
 
-// Maximum depth for Octree spatial partitioning
-const OCTREE_DEPTH = 5;
-// Octree bucket size for player grouping
-const OCTREE_BUCKET_SIZE = 10;
+// Max points per BVH leaf node (bucket size for player grouping)
+const BVH_MAX_LEAF_SIZE = 10;
 
-// Octree for spatial partitioning of players
-const playerOctree = new THREE.Octree(new THREE.Vector3(0, 0, 0), OCTREE_DEPTH, OCTREE_BUCKET_SIZE);
+// BVH for spatial partitioning of players (replaces Octree)
+let playerBVH = null;
+// Parallel array: BVH primitive index -> playerId
+const bvhPlayerIds = [];
 
 // Per-viewer Potentially Visible Set (PVS)
 // Format: { ws -> Set<playerId> visible players for this viewer }
@@ -190,63 +191,64 @@ const pvsSets = new Map();
 // Player positions map for PVS calculation
 const playerPositions = new Map(); // playerId -> { x, y, z }
 
-// Function to update Octree with player positions
-function updatePlayerOctree() {
-    // Clear the octree
-    playerOctree.clear();
-    
-    // Add all players to the octree
-    for (const [ws, client] of clients) {
-        const playerId = client.playerId;
-        const playerPos = playerPositions.get(playerId);
-        if (playerPos && playerPos.length === 3) {
-            playerOctree.insert(new THREE.Vector3(playerPos[0], playerPos[1], playerPos[2]));
+// Function to update BVH with player positions
+function updatePlayerBVH() {
+    const positions = [];
+    bvhPlayerIds.length = 0;
+
+    for (const [pid, pos] of playerPositions) {
+        if (pos && pos.length === 3) {
+            positions.push(pos[0], pos[1], pos[2]);
+            bvhPlayerIds.push(pid);
         }
     }
+
+    if (positions.length === 0) {
+        playerBVH = null;
+        return;
+    }
+
+    const geometry = new THREE.BufferGeometry();
+    geometry.setAttribute("position", new THREE.Float32BufferAttribute(positions, 3));
+
+    playerBVH = new PointsBVH(geometry, {maxLeafSize: BVH_MAX_LEAF_SIZE});
 }
 
 // Function to calculate PVS for a viewer using LoS and acoustic propagation
-function calculatePVS(observerPos, maxRadius = INTEREST_RADIUS, acousticRadius = 100) {
-    // Get candidates from octree within max radius
+function calculatePVS(observerPos, observerPlayerId, maxRadius = INTEREST_RADIUS, acousticRadius = 100) {
+    // Get candidates from BVH within max radius
     const box = new THREE.Box3(
         new THREE.Vector3(observerPos.x - maxRadius, 0, observerPos.z - maxRadius),
         new THREE.Vector3(observerPos.x + maxRadius, 0, observerPos.z + maxRadius)
     );
-    const candidates = playerOctree.search(box);
-    
+
     const visible = new Set();
-    
-    // Map candidate positions to player IDs
-    const candidateIds = [];
-    for (const candidate of candidates) {
-        // Find player ID at this position by checking playerPositions
-        for (const [pid, pos] of playerPositions) {
-            if (pos && pos.length === 3) {
-                if (Math.abs(pos[0] - candidate.x) < 0.1 && Math.abs(pos[2] - candidate.z) < 0.1) {
-                    candidateIds.push(pid);
-                    break;
-                }
-            }
-        }
+    const candidateIds = new Set();
+
+    if (playerBVH) {
+        playerBVH.shapecast({
+            intersectsBounds: bvhBox => bvhBox.intersectsBox(box) ? INTERSECTED : NOT_INTERSECTED,
+            intersectsPoint: (point, index) => {
+                const pid = bvhPlayerIds[index];
+                if (pid) candidateIds.add(pid);
+                return false;
+            },
+        });
     }
-    
+
     for (const playerId of candidateIds) {
         if (!playerId) continue;
-        if (playerId === observerId) continue; // Don't include self
-        
+        if (playerId === observerPlayerId) continue; // Don't include self
+
         // Check distance
         const playerPos = playerPositions.get(playerId);
         if (!playerPos || playerPos.length !== 3) continue;
-        
+
         const dx = playerPos[0] - observerPos.x;
         const dz = playerPos[2] - observerPos.z;
         const dist = Math.sqrt(dx * dx + dz * dz);
         if (dist > maxRadius) continue;
-        
-        // Check line-of-sight (simplified - in full implementation, 
-        // would raycast between observer and player to check for obstacles)
-        // For now, assume LoS if within radius (can be enhanced with raycasting)
-        
+
         // Check acoustic propagation - only send if within acoustic radius
         const pPos = playerPositions.get(playerId);
         if (pPos && pPos.length === 3) {
@@ -258,7 +260,7 @@ function calculatePVS(observerPos, maxRadius = INTEREST_RADIUS, acousticRadius =
             }
         }
     }
-    
+
     return visible;
 }
 
@@ -271,12 +273,14 @@ function updatePVSForViewer(ws) {
     const observerPos = playerPositions.get(playerId);
     if (!observerPos || observerPos.length !== 3) return;
     
-    const pvs = calculatePVS(new THREE.Vector3(observerPos[0], observerPos[1], observerPos[2]));
+    const pvs = calculatePVS(new THREE.Vector3(observerPos[0], observerPos[1], observerPos[2]), playerId);
     pvsSets.set(ws, pvs);
 }
 
 // Function to update PVS for all viewers
 function updatePVSForAllViewers() {
+    // Rebuild the BVH from current player positions before computing relevancy
+    updatePlayerBVH();
     for (const [ws, client] of clients) {
         updatePVSForViewer(ws);
     }
@@ -392,7 +396,7 @@ wss.on("connection", (ws) => {
             // Clean up input buffer when player disconnects
             inputBuffers.delete(client.playerId);
             lastProcessedSeq.delete(client.playerId);
-            // Remove player from octree and PVS
+            // Remove player from positions and PVS
             playerPositions.delete(client.playerId);
             updatePVSForAllViewers();
             worker.postMessage({type: "removePlayer", playerId});

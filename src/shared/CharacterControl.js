@@ -323,7 +323,9 @@ export function executeSlide(
     // Decay slide cooldown
     if (slideCooldown.current > 0) slideCooldown.current -= 0.016; // approximate delta
 
-    if (slide && !currentIsSliding && currentlyGrounded && moving && !walkingInput && slideCooldown.current <= 0) {
+    const canStartSlide = slide && !currentIsSliding && currentlyGrounded && moving && !walkingInput && slideCooldown.current <= 0;
+
+    if (canStartSlide) {
         setIsSliding(true);
 
         // Calculate slide duration based on horizontal velocity
@@ -364,7 +366,7 @@ export function executeSlide(
     }
 
     // Return isSliding state: true if we just started sliding, otherwise currentIsSliding
-    const isSlidingResult = slide && !currentIsSliding && currentlyGrounded && moving && !walkingInput && slideCooldown.current <= 0 ? true : currentIsSliding;
+    const isSlidingResult = canStartSlide ? true : currentIsSliding;
 
     // Rapid fade-out of slide sound
     if (slideFadeRef.current && slideSoundRef.current) {

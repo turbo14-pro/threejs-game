@@ -1,8 +1,22 @@
 import {useFrame, useThree} from "@react-three/fiber";
-import {useGameStore} from "../../store/useGameStore";
 import {useRef} from "react";
 import * as THREE from "three";
 import {debugLog} from "../../utils/debugLog.js";
+
+// Helper to convert live Rapier translation proxy to plain numbers
+// (same pattern used in PlayerController.jsx)
+function snapTranslation(t) {
+    try {
+        if (!t) return null;
+        const x = Number(t.x),
+            y = Number(t.y),
+            z = Number(t.z);
+        if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z)) return null;
+        return {x, y, z};
+    } catch {
+        return null;
+    }
+}
 
 debugLog("lights", "LightFollower loaded");
 
@@ -29,7 +43,8 @@ debugLog("lights", "LightFollower loaded");
  */
 export default function LightFollower({lightRef, playerBodyRef}) {
     const scene = useThree((state) => state.scene);
-    const offset = new THREE.Vector3(50, 50, 50);
+    const gl = useThree((state) => state.gl);
+    const offset = new THREE.Vector3(5, 50, 30);
     const targetPos = new THREE.Vector3();
     const clampedTarget = new THREE.Vector3();
     const currentLightRef = useRef(null);
@@ -45,6 +60,18 @@ export default function LightFollower({lightRef, playerBodyRef}) {
                 scene.remove(currentLightRef.current.target);
             }
             currentLightRef.current = light;
+
+            // Cold-load vs HMR difference: on a fresh page load the shadow camera's
+            // projection/render target isn't guaranteed to be initialized on the first
+            // frame (props are applied during commit, but the first shadow render can be
+            // skipped while gl.shadowMap.enabled is still false). An HMR save re-applies
+            // the shadow props and forces a refresh, which is why shadows only appear
+            // after an edit. Force the same initialization here so a cold load matches.
+            if (light.shadow?.camera) {
+                light.shadow.camera.updateProjectionMatrix();
+                light.shadow.needsUpdate = true;
+            }
+            gl.shadowMap.needsUpdate = true;
         }
 
         // Ensure current light's target is in the scene so the light shines toward it.
@@ -53,19 +80,14 @@ export default function LightFollower({lightRef, playerBodyRef}) {
             scene.add(light.target);
         }
 
-        // Read player position from the Zustand store, which PlayerController
-        // updates every frame via setPlayerPosition() inside useFrame. Reading
-        // via getState() inside useFrame has no selector-staleness issues — we
-        // are not subscribing, just reading the current value each frame.
-        // Falls back to the Rapier body ref if it happens to be wired up.
+        // PRIMARY: Read player position from the Rapier physics body.
+        // This bypasses store timing issues and gets the actual physics position
+        // directly from the rigid body, updated every frame by the physics engine.
         let pos = new THREE.Vector3(0, 0, 0);
-        const storePos = useGameStore.getState().player.position;
-        if (storePos && Number.isFinite(storePos.x) && Number.isFinite(storePos.y) && Number.isFinite(storePos.z)) {
-            pos = new THREE.Vector3(storePos.x, storePos.y, storePos.z);
-        } else if (playerBodyRef?.current) {
-            const translation = playerBodyRef.current.translation();
-            if (Number.isFinite(translation[0]) && Number.isFinite(translation[1]) && Number.isFinite(translation[2])) {
-                pos = new THREE.Vector3(translation[0], translation[1], translation[2]);
+        if (playerBodyRef?.current) {
+            const translation = snapTranslation(playerBodyRef.current.translation());
+            if (translation) {
+                pos = new THREE.Vector3(translation.x, translation.y, translation.z);
             }
         }
 
@@ -73,11 +95,20 @@ export default function LightFollower({lightRef, playerBodyRef}) {
         targetPos.copy(pos).add(offset);
 
         // Clamp the light position to a 50 m radius around the player.
+        const maxDistance = 50; // 50 m north-east + 50 m up = ~100 m diagonal
         const distance = pos.distanceTo(targetPos);
         if (distance > 50) {
-            const scale = 50 / distance;
-            clampedTarget.copy(pos).addScaledVector(offset, scale);
+            const scale = maxDistance / distance;
+            const scaledOffset = new THREE.Vector3(offset.x * scale, offset.y * scale, offset.z * scale);
+
+            //clampedTarget.copy(pos).addScaledVector(offset, maxDistance / distance);
+            clampedTarget.copy(pos).add(scaledOffset);
             light.position.copy(clampedTarget);
+            debugLog("lights", "Light moved! light.position =", {
+                x: light.position.x.toFixed(2),
+                y: light.position.y.toFixed(2),
+                z: light.position.z.toFixed(2),
+            });
         } else {
             light.position.copy(targetPos);
         }
@@ -89,6 +120,7 @@ export default function LightFollower({lightRef, playerBodyRef}) {
         // Only log when light position changes (compare with previous frame)
         const prevPos = prevPosRef.current;
         const hasMoved = pos.distanceTo(prevPos) > 0.01;
+
         if (hasMoved) {
             debugLog("lights", "Light moved! pos=", {
                 x: pos.x.toFixed(2),
