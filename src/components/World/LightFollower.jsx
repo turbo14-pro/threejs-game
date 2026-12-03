@@ -93,9 +93,15 @@ export default function LightFollower({lightRef, playerBodyRef}) {
         light.target.position.copy(pos);
         light.target.updateMatrixWorld(true);
 
-        if (light.shadow?.camera) {
-            light.shadow.camera.updateProjectionMatrix();
-            light.shadow.camera.updateMatrixWorld(true);
+        // Force material needsUpdate after light position is set,
+        // so arena floor and other meshes sample the shadow map correctly.
+        // This fixes the cold-load bug where floor shaders compile before
+        // the light is active (shadows appear on lobby/platform but not arena floor).
+        if (light.shadow?.needsUpdate !== undefined) {
+            light.shadow.needsUpdate = true;
+        }
+        if (gl.shadowMap?.needsUpdate !== undefined) {
+            gl.shadowMap.needsUpdate = true;
         }
 
         // Force a shadow-map refresh every frame so the floor always samples a map

@@ -78,6 +78,9 @@ export default function EnvironmentSetup({rigidBodyRef}) {
     // the shadow map — the character (mounted later, on PLAYING) compiles with shadows,
     // which is why "shadow on character, not floor". An HMR save recompiles every
     // material, which is why shadows appear after an edit. This reproduces that once.
+    // The 500ms timeout gives the LightFollower time to stabilize the light position
+    // before forcing material recompilation. We also re-run when rigidBodyRef changes
+    // (player physics initialize) to ensure shadows work after player spawns.
     useEffect(() => {
         const id = setTimeout(() => {
             scene.traverse((object) => {
@@ -91,7 +94,7 @@ export default function EnvironmentSetup({rigidBodyRef}) {
             if (gl.shadowMap) gl.shadowMap.needsUpdate = true;
         }, 500);
         return () => clearTimeout(id);
-    }, [scene, gl]);
+    }, [scene, gl, rigidBodyRef]); // Add rigidBodyRef dependency to re-run when player physics initialize
 
     return (
         <>
@@ -115,7 +118,7 @@ export default function EnvironmentSetup({rigidBodyRef}) {
                 shadow-camera-top={shadowCameraSize}
                 shadow-camera-bottom={-shadowCameraSize}
                 shadow-camera-near={1}
-                shadow-camera-far={5000}
+                shadow-camera-far={401}
                 shadow-bias={shadowBias}
                 shadow-normalBias={shadowNormalBias}
                 shadow-radius={shadowRadius}
