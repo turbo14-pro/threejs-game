@@ -155,22 +155,7 @@ export default function Options({onBack}) {
                         </button>
                     </div>
 
-                    {/* TILT SHIFT */}
-                    <div className="option-item" onClick={() => toggleSetting("tiltShift")}>
-                        <div className="option-info">
-                            <span className="option-name">Tilt Shift</span>
-                        </div>
-                        <button
-                            role="switch"
-                            aria-checked={settings.tiltShift}
-                            aria-label="Tilt Shift"
-                            className={`premium-toggle touch-target ${settings.tiltShift ? "active" : ""}`}
-                            onClick={() => toggleSetting("tiltShift")}>
-                            <div className="toggle-knob" />
-                        </button>
-                    </div>
-
-                    {/* SSAO */}
+                                       {/* SSAO */}
                     <div className="option-item" onClick={() => toggleSetting("ssao")}>
                         <div className="option-info">
                             <span className="option-name">SSAO (Corners)</span>

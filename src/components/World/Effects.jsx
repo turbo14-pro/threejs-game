@@ -9,7 +9,6 @@ import {
     SMAA,
     ToneMapping,
     N8AO,
-    TiltShift,
     DepthOfField,
 } from "@react-three/postprocessing";
 import {HalfFloatType} from "three";
@@ -105,16 +104,6 @@ export default function Effects() {
                 {/* Radial blur: active when player is dashing (Q pressed), eases out over dash duration */}
                 <RadialBlurEffect />
 
-                {settings.tiltShift && (
-                    <TiltShift
-                        blendFunction={BlendFunction.SRC}
-                        rotation={0}
-                        offset={-0}
-                        feather={10}
-                        focusArea={3.5}
-                        kernelSize={KernelSize.VERY_LARGE}
-                    />
-                )}
                 {settings.depthOfField && (
                     <DepthOfField
                         blendFunction={BlendFunction.NORMAL}
