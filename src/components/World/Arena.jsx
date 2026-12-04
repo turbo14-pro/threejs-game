@@ -184,7 +184,7 @@ export default function Arena() {
         };
     };
 
-    const woodMaterial = <meshStandardMaterial map={woodTexture} roughness={0.6} />;
+    const woodMaterial = <meshStandardMaterial map={woodTexture} roughness={0.8} />;
 
     const cerealBoxes = useMemo(() => {
         const random = seededRandom(42); // SYNC SEED

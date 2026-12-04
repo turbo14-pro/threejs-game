@@ -79,10 +79,11 @@ export default function LightFollower({lightRef, playerBodyRef}) {
         // Desired light position: player + fixed offset
         targetPos.copy(pos).add(offset);
 
-        // Clamp the light position to a 50 m radius around the player.
+        // Clamp the light position to a 240 m radius around the player (4x increase for better shadow coverage).
+        const maxDistance = 240;
         const distance = pos.distanceTo(targetPos);
-        if (distance > 60) {
-            const scale = 60 / distance;
+        if (distance > maxDistance) {
+            const scale = maxDistance / distance;
             clampedTarget.copy(pos).addScaledVector(offset, scale);
             light.position.copy(clampedTarget);
         } else {
@@ -108,103 +109,6 @@ export default function LightFollower({lightRef, playerBodyRef}) {
         // rendered from the light's current position.
         gl.shadowMap.needsUpdate = true;
         light.shadow.needsUpdate = true;
-
-        // --- TEMP DIAGNOSTIC (remove once resolved) -----------------------------
-        // Logs the full shadow state ~once/second so we can compare a "works"
-        // frame (HMR on floor) vs a "doesn't work" frame (jumped down to floor).
-        diagFrameRef.current++;
-        if (diagFrameRef.current % 60 === 0) {
-            const sc = light.shadow?.camera;
-            const dir = new THREE.Vector3().subVectors(light.target.position, light.position);
-            const nearVertical = Math.abs(dir.clone().normalize().y) > 0.95;
-
-            // (A) What mesh is the player standing on? Does it receive shadows?
-            const ray = new THREE.Raycaster(
-                new THREE.Vector3(pos.x, pos.y + 1, pos.z),
-                new THREE.Vector3(0, -1, 0),
-                0,
-                30
-            );
-            const hits = ray.intersectObjects(scene.children, true);
-            const ground = hits.find((h) => h.point.y <= pos.y + 0.5);
-            const groundInfo = ground
-                ? {
-                      y: +ground.point.y.toFixed(2),
-                      receiveShadow: ground.object.receiveShadow,
-                      castShadow: ground.object.castShadow,
-                      material: ground.object.material?.type,
-                      name: ground.object.name || ground.object.type,
-                  }
-                : null;
-
-            // First few hits (to see the REAL floor beneath the blob ContactShadow).
-            const hitList = hits.slice(0, 4).map((h) => ({
-                y: +h.point.y.toFixed(2),
-                mat: h.object.material?.type,
-                recv: h.object.receiveShadow,
-                cast: h.object.castShadow,
-                name: h.object.name || h.object.type,
-            }));
-
-            // (B) Does the floor point under the player project INSIDE the shadow map?
-            const feet = new THREE.Vector3(pos.x, ground ? ground.point.y : 0, pos.z);
-            const shadowUV = feet.clone().applyMatrix4(light.shadow.matrix);
-            const inShadowMap = shadowUV.x >= 0 && shadowUV.x <= 1 && shadowUV.y >= 0 && shadowUV.y <= 1;
-
-            // (C) Is the SHADOW CAMERA actually moving with the light? Its world
-            // position is set by shadow.updateMatrices(light) during the shadow
-            // render (from light.matrixWorld). If it is stuck, the floor samples a
-            // shadow map rendered from the wrong place.
-            const lightWorld = new THREE.Vector3().setFromMatrixPosition(light.matrixWorld);
-            const shadowCamWorld = sc ? new THREE.Vector3().setFromMatrixPosition(sc.matrixWorld) : null;
-            const shadowCamMoved = shadowCamWorld && shadowCamWorld.distanceTo(lightWorld) < 5;
-
-            console.log("[SHADOW-DIAG]", {
-                player: {x: +pos.x.toFixed(2), y: +pos.y.toFixed(2), z: +pos.z.toFixed(2)},
-                light: {
-                    x: +light.position.x.toFixed(2),
-                    y: +light.position.y.toFixed(2),
-                    z: +light.position.z.toFixed(2),
-                },
-                lightWorld: {
-                    x: +lightWorld.x.toFixed(2),
-                    y: +lightWorld.y.toFixed(2),
-                    z: +lightWorld.z.toFixed(2),
-                },
-                shadowCamWorld: shadowCamWorld
-                    ? {
-                          x: +shadowCamWorld.x.toFixed(2),
-                          y: +shadowCamWorld.y.toFixed(2),
-                          z: +shadowCamWorld.z.toFixed(2),
-                      }
-                    : null,
-                shadowCamMoved,
-                shadowCam: sc
-                    ? {
-                          near: sc.near,
-                          far: sc.far,
-                          left: sc.left,
-                          right: sc.right,
-                          top: sc.top,
-                          bottom: sc.bottom,
-                          nearVertical,
-                      }
-                    : null,
-                hasShadowMap: !!light.shadow?.map,
-                shadowEnabled: light.castShadow,
-                mapAutoUpdate: light.shadow?.autoUpdate,
-                groundInfo,
-                hitList,
-                shadowUV: {x: +shadowUV.x.toFixed(3), y: +shadowUV.y.toFixed(3), z: +shadowUV.z.toFixed(3)},
-                inShadowMap,
-                rendererShadow: {
-                    enabled: gl.shadowMap.enabled,
-                    autoUpdate: gl.shadowMap.autoUpdate,
-                    needsUpdate: gl.shadowMap.needsUpdate,
-                },
-            });
-        }
-        // --- END TEMP DIAGNOSTIC ----------------------------------------------
     });
 
     return null;

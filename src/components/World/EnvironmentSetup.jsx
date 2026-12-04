@@ -1,7 +1,7 @@
-import React, {useLayoutEffect, useMemo, useEffect, useRef} from "react";
+import React, {useLayoutEffect, useMemo, useEffect, useRef, useState} from "react";
 import * as THREE from "three";
 import {useTexture} from "@react-three/drei";
-import {useThree} from "@react-three/fiber";
+import {useThree, useFrame} from "@react-three/fiber";
 import {useGameStore} from "../../store/useGameStore";
 import LightFollower from "./LightFollower";
 
@@ -27,13 +27,13 @@ export default function EnvironmentSetup({rigidBodyRef}) {
             case "None":
                 return {enabled: false, size: 0, cameraSize: 0, bias: 0, normalBias: 0};
             case "Low":
-                return {enabled: true, size: 512, cameraSize: 50, bias: -0.0005, normalBias: 0.02, radius: 1};
+                return {enabled: true, size: 1024, cameraSize: 150, bias: -0.0005, normalBias: 0.0, radius: 3};
             case "Medium":
-                return {enabled: true, size: 1024, cameraSize: 40, bias: -0.0005, normalBias: 0.02, radius: 0};
+                return {enabled: true, size: 2048, cameraSize: 150, bias: -0.0005, normalBias: 0.0, radius: 1.5};
             case "High":
-                return {enabled: true, size: 2048, cameraSize: 30, bias: -0.0005, normalBias: 0.02, radius: 0.25};
+                return {enabled: true, size: 4096, cameraSize: 150, bias: -0.0005, normalBias: 0.01, radius: 3};
             case "Ultra":
-                return {enabled: true, size: 4096, cameraSize: 25, bias: -0.0005, normalBias: 0.02, radius: 0.25};
+                return {enabled: true, size: 8192, cameraSize: 150, bias: -0.0005, normalBias: 0.02, radius: 0.6};
             default:
                 return {enabled: true, size: 1024, cameraSize: 40, bias: -0.0005, normalBias: 0.02};
         }
@@ -81,6 +81,11 @@ export default function EnvironmentSetup({rigidBodyRef}) {
     // The 500ms timeout gives the LightFollower time to stabilize the light position
     // before forcing material recompilation. We also re-run when rigidBodyRef changes
     // (player physics initialize) to ensure shadows work after player spawns.
+    // Additionally, track frame count to ensure we only force recompile after the light
+    // has had time to stabilize its position around the player.
+    const [frame, setFrame] = useState(0);
+    useFrame(() => setFrame((f) => f + 1));
+
     useEffect(() => {
         const id = setTimeout(() => {
             scene.traverse((object) => {
@@ -94,11 +99,11 @@ export default function EnvironmentSetup({rigidBodyRef}) {
             if (gl.shadowMap) gl.shadowMap.needsUpdate = true;
         }, 500);
         return () => clearTimeout(id);
-    }, [scene, gl, rigidBodyRef]); // Add rigidBodyRef dependency to re-run when player physics initialize
+    }, [scene, gl, rigidBodyRef, frame > 60]); // Only re-run after 60 frames (~1s) to ensure light has stabilized, AND when rigidBodyRef changes
 
     return (
         <>
-            <hemisphereLight args={["#a2aab7", "#1f2525", 0.7]} />
+            <hemisphereLight args={["#a2aab7", "#1f2525", 3]} />
 
             {/* Single shadow-casting directional light — always mounted, castShadow toggled.
      Key forces remount when quality tier changes (recreates shadow map properly).
@@ -118,7 +123,7 @@ export default function EnvironmentSetup({rigidBodyRef}) {
                 shadow-camera-top={shadowCameraSize}
                 shadow-camera-bottom={-shadowCameraSize}
                 shadow-camera-near={1}
-                shadow-camera-far={401}
+                shadow-camera-far={400}
                 shadow-bias={shadowBias}
                 shadow-normalBias={shadowNormalBias}
                 shadow-radius={shadowRadius}
