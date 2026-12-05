@@ -126,6 +126,23 @@ export function useNetworking() {
                     break;
                 }
 
+                case "phase_change": {
+                    // Server-authoritative match phase change
+                    const {phase, timer} = data;
+                    useGameStore.getState().setTimer(timer);
+                    useGameStore.getState().setMatchPhase(phase);
+                    debugLog("multiplayer", "Received phase change:", phase, "timer:", timer);
+                    break;
+                }
+
+                case "timer_tick": {
+                    // Server timer tick - update remaining time
+                    const {remaining} = data;
+                    useGameStore.getState().setTimer(remaining);
+                    debugLog("multiplayer", "Timer tick:", remaining, "s remaining");
+                    break;
+                }
+
                 case "removePlayer": {
                     removeRemotePlayer(data.id);
                     break;

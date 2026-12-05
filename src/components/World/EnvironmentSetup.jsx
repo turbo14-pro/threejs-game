@@ -33,9 +33,9 @@ export default function EnvironmentSetup({rigidBodyRef}) {
             case "High":
                 return {enabled: true, size: 4096, cameraSize: 150, bias: -0.0005, normalBias: 0.01, radius: 3};
             case "Ultra":
-                return {enabled: true, size: 8192, cameraSize: 150, bias: -0.0005, normalBias: 0.02, radius: 0.6};
+                return {enabled: true, size: 8192, cameraSize: 150, bias: -0.0005, normalBias: 0.01, radius: 0.6};
             default:
-                return {enabled: true, size: 1024, cameraSize: 40, bias: -0.0005, normalBias: 0.02};
+                return {enabled: true, size: 4096, cameraSize: 300, bias: -0.0005, normalBias: 0.02, radius: 0.25};
         }
     }, [settings.shadowQuality]);
 
@@ -99,7 +99,7 @@ export default function EnvironmentSetup({rigidBodyRef}) {
             if (gl.shadowMap) gl.shadowMap.needsUpdate = true;
         }, 500);
         return () => clearTimeout(id);
-    }, [scene, gl, rigidBodyRef, frame > 60]); // Only re-run after 60 frames (~1s) to ensure light has stabilized, AND when rigidBodyRef changes
+    }, [scene, gl, rigidBodyRef]); // Re-run when rigidBodyRef changes (player spawns in after Start Game pressed)
 
     return (
         <>

@@ -7,6 +7,7 @@
  */
 import {parentPort, workerData} from "worker_threads";
 import RAPIER from "@dimforge/rapier3d-compat";
+import * as THREE from "three";
 import {debugLog} from "../src/utils/debugLog.js";
 
 // Initialize Rapier (synchronous in worker)
@@ -44,6 +45,119 @@ import {
 
 // Import power-up effects for jump count adjustment
 import {POWERUP_EFFECTS} from "../src/config/playerConfig.js";
+
+// --- TINCAN STATE (authoritative server simulation) ---
+// Map of tinCanId -> { body, pos, rot, vel, color, isGrounded, spawnPos }
+const tinCans = new Map();
+
+// Maximum number of tinCans to simulate (matching Arena.jsx default of 20)
+const MAX_TIN_CANS = 20;
+
+// Initialize TinCans with deterministic seed
+// Matching Arena.jsx placement logic for consistent multiplayer spawning
+// seed: integer seed for deterministic random placement
+function initializeTinCans(seed) {
+    debugLog(`[WORKER] Initializing TinCans with seed ${seed}`);
+
+    // Use seeded random to deterministically place 20 tin cans
+    const random = (seed) => {
+        let s = seed;
+        return () => {
+            s = (s * 9301 + 49297) % 233280;
+            return s / 233280;
+        };
+    };
+
+    const rand = random(seed);
+    const orientations = [
+        [0, 0, 0],
+        [Math.PI / 2, 0, 0],
+        [0, 0, Math.PI / 2],
+        [0, 0, -Math.PI / 2],
+    ];
+    const colors = [
+        "#9933ff",
+        "#4d4dff",
+        "#ffcc00",
+        "#7700cc",
+        "#3366ff",
+        "#ffdd33",
+        "#aa44ff",
+        "#2244cc",
+        "#ffaa00",
+    ].map((c) => new THREE.Color(c));
+
+    const cans = [];
+    for (let i = 0; i < 20; i++) {
+        let valid = false;
+        let x, z;
+        let attempts = 0;
+        while (!valid && attempts < 100) {
+            x = (random() - 0.5) * 520;
+            z = (random() - 0.5) * 520;
+            attempts++;
+            // avoid central platform
+            if (Math.abs(x) < 45 && z > -75 && z < 30) continue;
+            // distance check against existing cans
+            const minDist = 30;
+            let tooClose = false;
+            for (const c of cans) {
+                const dx = x - c.position[0];
+                const dz = z - c.position[2];
+                if (Math.sqrt(dx * dx + dz * dz) < minDist) {
+                    tooClose = true;
+                    break;
+                }
+            }
+            if (!tooClose) valid = true;
+        }
+        if (!valid) continue;
+        const finalRot = orientations[Math.floor(random() * orientations.length)];
+        const sideColor = colors[i % colors.length];
+        cans.push({
+            id: i,
+            position: [x, 30, z],
+            rotation: finalRot,
+            color: sideColor,
+        });
+    }
+
+    // Create physics bodies for all 20 tin cans
+    for (const can of cans) {
+        const tinCanId = `tinCan_${can.id}`;
+
+        // Create Rapier body for the tin can
+        const halfHeight = 5; // height 10 / 2
+        const radius = 4;
+        const bodyDesc = RAPIER.RigidBodyDesc.dynamic()
+        .setTranslation(can.position[0], can.position[1], can.position[2])
+        .setLinearDamping(0.2)
+        .setAngularDamping(0.0)
+        .setMass(1)
+        .lockRotations();
+        const body = world.createRigidBody(bodyDesc);
+
+        // Create cylinder collider matching the visual dimensions
+        const colliderDesc = RAPIER.ColliderDesc.cylinder(radius, halfHeight).setFriction(0.5).setRestitution(0.5);
+        world.createCollider(colliderDesc, body);
+
+        // Store tin can state
+        tinCans.set(tinCanId, {
+            id: tinCanId,
+            body,
+            pos: {...can.position},
+            rot: can.rotation,
+            vel: {x: 0, y: 0, z: 0},
+            color: can.color,
+            isGrounded: false,
+            spawnPos: {...can.position},
+        });
+
+        debugLog(`[WORKER] TinCan initialized: ${tinCanId}`);
+    }
+
+    debugLog(`[WORKER] initialized ${cans.length} tin cans`);
+}
 
 // --- PLAYER STATE ---
 const players = new Map(); // playerId -> { body, inputBuffer, lastProcessedSequenceId, ... }
@@ -164,6 +278,160 @@ parentPort.on("message", (msg) => {
                 const boxBody = world.createRigidBody(boxBodyDesc);
                 world.createCollider(RAPIER.ColliderDesc.cuboid(halfW, halfH, halfD), boxBody);
             }
+            break;
+        }
+
+        case "addTinCan": {
+            const {tinCanId, position, rotation, color, mass = 1, linearDamping = 0.2, angularDamping = 0.0} = msg;
+            debugLog(`[WORKER] addTinCan: ${tinCanId}, pos: [${position[0]}, ${position[1]}, ${position[2]}]`);
+
+            // Limit to MAX_TIN_CANS
+            if (tinCans.size >= MAX_TIN_CANS) {
+                // Find oldest can and remove it
+                const oldestId = tinCans.keys().next().value;
+                const oldestCan = tinCans.get(oldestId);
+                if (oldestCan && oldestCan.body) {
+                    world.removeRigidBody(oldestCan.body);
+                }
+                tinCans.delete(oldestId);
+            }
+
+            // Create Rapier body for the tin can
+            const halfHeight = 5; // height 10 / 2
+            const radius = 4;
+            const bodyDesc = RAPIER.RigidBodyDesc.dynamic()
+            .setTranslation(position[0], position[1], position[2])
+            .setLinearDamping(linearDamping)
+            .setAngularDamping(angularDamping)
+            .setMass(mass)
+            .lockRotations();
+            const body = world.createRigidBody(bodyDesc);
+
+            // Create cylinder collider matching the visual dimensions
+            const colliderDesc = RAPIER.ColliderDesc.cylinder(radius, halfHeight).setFriction(0.5).setRestitution(0.5);
+            world.createCollider(colliderDesc, body);
+
+            // Store tin can state
+            tinCans.set(tinCanId, {
+                id: tinCanId,
+                body,
+                pos: {...position},
+                rot: rotation,
+                vel: {x: 0, y: 0, z: 0},
+                color: color,
+                isGrounded: false,
+                spawnPos: {...position},
+            });
+
+            debugLog(`[WORKER] TinCan added to map: ${tinCanId}, total tinCans: ${tinCans.size}`);
+            break;
+        }
+
+        case "initializeTinCans": {
+            const {seed} = msg;
+            debugLog(`[WORKER] initializeTinCans with seed ${seed}`);
+
+            // Use seeded random to deterministically place 20 tin cans
+            // Matching the placement logic in Arena.jsx
+            const random = (seed) => {
+                let s = seed;
+                return () => {
+                    s = (s * 9301 + 49297) % 233280;
+                    return s / 233280;
+                };
+            };
+
+            const rand = random(seed || 43);
+            const orientations = [
+                [0, 0, 0],
+                [Math.PI / 2, 0, 0],
+                [0, 0, Math.PI / 2],
+                [0, 0, -Math.PI / 2],
+            ];
+            const colors = [
+                "#9933ff",
+                "#4d4dff",
+                "#ffcc00",
+                "#7700cc",
+                "#3366ff",
+                "#ffdd33",
+                "#aa44ff",
+                "#2244cc",
+                "#ffaa00",
+            ].map((c) => new THREE.Color(c));
+
+            const cans = [];
+            for (let i = 0; i < 20; i++) {
+                let valid = false;
+                let x, z;
+                let attempts = 0;
+                while (!valid && attempts < 100) {
+                    x = (random() - 0.5) * 520;
+                    z = (random() - 0.5) * 520;
+                    attempts++;
+                    // avoid central platform
+                    if (Math.abs(x) < 45 && z > -75 && z < 30) continue;
+                    // distance check against existing cans
+                    const minDist = 30;
+                    let tooClose = false;
+                    for (const c of cans) {
+                        const dx = x - c.pos[0];
+                        const dz = z - c.pos[2];
+                        if (Math.sqrt(dx * dx + dz * dz) < minDist) {
+                            tooClose = true;
+                            break;
+                        }
+                    }
+                    if (!tooClose) valid = true;
+                }
+                if (!valid) continue;
+                const finalRot = orientations[Math.floor(random() * orientations.length)];
+                const sideColor = colors[i % colors.length];
+                cans.push({
+                    id: i,
+                    position: [x, 30, z],
+                    rotation: finalRot,
+                    color: sideColor,
+                });
+            }
+
+            // Create physics bodies for all 20 tin cans
+            for (const can of cans) {
+                const tinCanId = `tinCan_${can.id}`;
+
+                // Create Rapier body for the tin can
+                const halfHeight = 5; // height 10 / 2
+                const radius = 4;
+                const bodyDesc = RAPIER.RigidBodyDesc.dynamic()
+                .setTranslation(can.position[0], can.position[1], can.position[2])
+                .setLinearDamping(0.2)
+                .setAngularDamping(0.0)
+                .setMass(1)
+                .lockRotations();
+                const body = world.createRigidBody(bodyDesc);
+
+                // Create cylinder collider matching the visual dimensions
+                const colliderDesc = RAPIER.ColliderDesc.cylinder(radius, halfHeight)
+                .setFriction(0.5)
+                .setRestitution(0.5);
+                world.createCollider(colliderDesc, body);
+
+                // Store tin can state
+                tinCans.set(tinCanId, {
+                    id: tinCanId,
+                    body,
+                    pos: {...can.position},
+                    rot: can.rotation,
+                    vel: {x: 0, y: 0, z: 0},
+                    color: can.color,
+                    isGrounded: false,
+                    spawnPos: {...can.position},
+                });
+
+                debugLog(`[WORKER] TinCan initialized: ${tinCanId}`);
+            }
+
+            debugLog(`[WORKER] initialized ${cans.length} tin cans with seed ${seed}`);
             break;
         }
 
@@ -375,6 +643,21 @@ function simulate() {
     // 2. Step Physics
     world.step();
 
+    // 3. Simulate TinCans
+    for (const [tinCanId, can] of tinCans) {
+        const canPos = can.body.translation();
+        const canVel = can.body.linvel();
+
+        // Apply gravity if not grounded
+        if (!can.isGrounded) {
+            can.body.setLinearVelocity({x: canVel.x, y: canVel.y - 90.81 / 30, z: canVel.z}, true);
+        }
+
+        // Store updated position and velocity
+        can.pos = {...can.pos, x: canPos.x, y: canPos.y, z: canPos.z};
+        can.vel = {...can.vel, x: canVel.x, y: canVel.y, z: canVel.z};
+    }
+
     // 3. Build snapshot — ALWAYS broadcast all players (heartbeat) so clients
     // never run out of snapshot data and freeze
     const playerList = [];
@@ -405,10 +688,30 @@ function simulate() {
         });
     }
 
+    // Include tinCans in snapshot
+    const tinCanList = [];
+    for (const [tinCanId, can] of tinCans) {
+        tinCanList.push({
+            id: can.id,
+            pos: [
+                Number.isFinite(can.pos.x) ? can.pos.x : 0,
+                Number.isFinite(can.pos.y) ? can.pos.y : 0,
+                Number.isFinite(can.pos.z) ? can.pos.z : 0,
+            ],
+            vel: [
+                Number.isFinite(can.vel.x) ? can.vel.x : 0,
+                Number.isFinite(can.vel.y) ? can.vel.y : 0,
+                Number.isFinite(can.vel.z) ? can.vel.z : 0,
+            ],
+            rot: can.rot,
+            color: can.color,
+        });
+    }
+
     // Send snapshot to main thread at 30Hz (every tick)
     // X, Y, Z all update together — no decoupled Y throttle
-    parentPort.postMessage({type: "snapshot", players: playerList, obstacles, serverTick});
-    debugLog(`[WORKER] Snapshot sent: ${playerList.length} players, tick=${serverTick}`);
+    parentPort.postMessage({type: "snapshot", players: playerList, obstacles, tinCans: tinCanList, serverTick});
+    debugLog(`[WORKER] Snapshot sent: ${playerList.length} players, ${tinCanList.length} tinCans, tick=${serverTick}`);
 }
 
 // Start simulation loop

@@ -427,26 +427,46 @@ function ContactShadow({characterRef, isLocalPlayer = true}) {
             // Raycast from character's feet level to find surface they're standing on
             // This works for: ground, top of obstacles, AND inside obstacles
             frameCounterRef.current++;
-            if (frameCounterRef.current % 3 === 0) {
-                // Start slightly above feet to avoid self-intersection, but low enough to hit interior surfaces
-                const rayOrigin = new THREE.Vector3(worldPos.x, worldPos.y + 0.1, worldPos.z);
-                raycasterRef.current.set(rayOrigin, new THREE.Vector3(0, -1, 0));
-                raycasterRef.current.far = 60;
-                // Get all intersections, then filter out player objects
-                const allIntersects = raycasterRef.current.intersectObjects(scene.children, true);
-                const intersects = allIntersects.filter((hit) => {
+            // Update hit point more frequently - every frame instead of every 3 frames
+            // to reduce lag when character jumps/falls from height
+            const rayOrigin = new THREE.Vector3(worldPos.x, worldPos.y + 0.1, worldPos.z);
+            raycasterRef.current.set(rayOrigin, new THREE.Vector3(0, -1, 0));
+            raycasterRef.current.far = 150;
+            // Get all intersections, then filter out player objects
+            const allIntersects = raycasterRef.current.intersectObjects(scene.children, true);
+            const intersects = allIntersects.filter((hit) => {
+                const obj = hit.object;
+                if (obj.userData?.type === "player") return false;
+                if (obj.parent?.userData?.type === "player") return false;
+                return true;
+            });
+            if (intersects.length > 0) {
+                lastHitPointRef.current.copy(intersects[0].point);
+            }
+            // Also update if character has fallen significantly to avoid stale position lag
+            const yDiff = Math.abs(lastHitPointRef.current.y - worldPos.y);
+            if (yDiff > 5) {
+                // Character moved significantly downward - force hit point update
+                // Find the highest non-player intersection to use as floor
+                const nonPlayerIntersects = allIntersects.filter((hit) => {
                     const obj = hit.object;
                     if (obj.userData?.type === "player") return false;
                     if (obj.parent?.userData?.type === "player") return false;
                     return true;
                 });
-                if (intersects.length > 0) {
-                    lastHitPointRef.current.copy(intersects[0].point);
+                if (nonPlayerIntersects.length > 0) {
+                    // Use the highest intersection (closest to ray origin)
+                    nonPlayerIntersects.sort((a, b) => a.point.y - b.point.y);
+                    lastHitPointRef.current.copy(nonPlayerIntersects[0].point);
                 }
             }
-            // Lerp Y to hit point
-            const targetY = lastHitPointRef.current.y + 0.05;
+            // Lerp Y to hit point, but clamp to reasonable range
+            let targetY = lastHitPointRef.current.y + 0.05;
+            // Clamp targetY to be between 0.05 and character's world Y + small offset
+            targetY = Math.max(0.05, Math.min(targetY, worldPos.y + 5));
             shadowRef.current.position.y += (targetY - shadowRef.current.position.y) * 0.3;
+            // Additional clamp to prevent shadow from going too far below character
+            shadowRef.current.position.y = Math.max(0.05, Math.min(shadowRef.current.position.y, worldPos.y + 1));
         } else {
             // Simple ground projection
             shadowRef.current.position.y = 0.05;

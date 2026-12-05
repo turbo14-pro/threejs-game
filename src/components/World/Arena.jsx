@@ -106,8 +106,9 @@ export default function Arena() {
     const countdown = useGameStore((state) => state.game.countdown);
     const setCountdown = useGameStore((state) => state.setCountdown);
     const triggerWorldReset = useGameStore((state) => state.triggerWorldReset);
+    const timerRemaining = useGameStore((state) => state.game.timerRemaining);
 
-    // Match Countdown Timer
+    // Match Countdown Timer (client-side, overridden by server)
     useEffect(() => {
         if (matchPhase === "LOBBY") return;
 
@@ -129,6 +130,23 @@ export default function Arena() {
 
         return () => clearInterval(interval);
     }, [matchPhase, countdown]);
+
+    // Send addTinCan messages to server on mount (after match starts)
+    useEffect(() => {
+        const sendTinCans = () => {
+            if (matchPhase !== "BATTLE") return;
+
+            // Signal server to spawn 20 tin cans with deterministic seed 43
+            // Server will handle spawning and physics authoritatively
+            if (window.gameClient && window.gameClient.sendTinCanSetup) {
+                window.gameClient.sendTinCanSetup(43);
+            }
+        };
+
+        if (matchPhase === "BATTLE") {
+            sendTinCans();
+        }
+    }, [matchPhase]);
 
     // Load Cereal Box assets cleanly using the custom hook
     const {
@@ -276,65 +294,27 @@ export default function Arena() {
         return boxes;
     }, [cerealBoxExtent]);
 
-    // Spawn tin‑can obstacles – similar to cereal boxes but cylinders
-    const tinCans = useMemo(() => {
-        const random = seededRandom(43); // different seed for variety
-        const cans = [];
-        const orientations = [
-            [0, 0, 0],
-            [Math.PI / 2, 0, 0],
-            [0, 0, Math.PI / 2],
-            [0, 0, -Math.PI / 2],
-        ];
-        const colors = [
-            "#9933ff",
-            "#4d4dff",
-            "#ffcc00",
-            "#7700cc",
-            "#3366ff",
-            "#ffdd33",
-            "#aa44ff",
-            "#2244cc",
-            "#ffaa00",
-        ].map((c) => new THREE.Color(c));
-
-        for (let i = 0; i < 20; i++) {
-            let valid = false;
-            let x, z;
-            let attempts = 0;
-            while (!valid && attempts < 100) {
-                x = (random() - 0.5) * 520;
-                z = (random() - 0.5) * 520;
-                attempts++;
-                // avoid central platform
-                if (Math.abs(x) < 45 && z > -75 && z < 30) continue;
-                // distance check against existing cans
-                const minDist = 30;
-                let tooClose = false;
-                for (const c of cans) {
-                    const dx = x - c.position[0];
-                    const dz = z - c.position[2];
-                    if (Math.sqrt(dx * dx + dz * dz) < minDist) {
-                        tooClose = true;
-                        break;
-                    }
-                }
-                if (!tooClose) valid = true;
-            }
-            if (!valid) continue;
-            const finalRot = orientations[Math.floor(random() * orientations.length)];
-            const sideColor = colors[i % colors.length];
-            cans.push({
-                id: i,
-                position: [x, 30, z],
-                rotation: finalRot,
-                color: sideColor,
-            });
-        }
-        return cans;
-    });
+    // TinCan spawning is now handled server-side
+    // The server will spawn 20 tin cans using deterministic seed 43
+    // and broadcast their state to all clients
+    const tinCans = useMemo(() => [], []); // Empty - server now owns tinCan physics
 
     const buttonTriggered = useRef(false);
+    const geometryRef = useRef(null);
+
+    // Apply shear to make top narrower than bottom
+    // The shear matrix shifts X based on Y coordinate
+    // Negative shear factor makes the top narrower than the bottom
+    useEffect(() => {
+        if (geometryRef.current) {
+            // makeShear(x, y, z, u, v, w)
+            // x shears X based on Y: negative value shifts top inward
+            const shearMatrix = new THREE.Matrix4().makeShear(-0.3, 0, 0, 0, 0, 0);
+            geometryRef.current.applyMatrix4(shearMatrix);
+            geometryRef.current.needsUpdate = true;
+        }
+    }, [geometryRef]);
+
     useFrame(() => {
         if (matchPhase === "BATTLE") return;
         const playerPos = getLocalPlayerWorldPos();
@@ -353,35 +333,36 @@ export default function Arena() {
 
     return (
         <>
-            {/* 1. Main Kitchen Table */}
+            {/* 1. Arena Kitchen Table */}
             <RigidBody type="fixed" position={[0, -1, 0]} colliders="cuboid">
+                {/* Table Top */}
                 <mesh receiveShadow>
-                    <boxGeometry args={[600, 2, 600]} />
+                    <boxGeometry position={[0, -1, 0]} args={[600, 2, 600]} />
                     {woodMaterial}
                 </mesh>
+                {/* Table Sides */}
+                <group position={[0, -501, 0]}>
+                    <mesh position={[0, 0, 296]}>
+                        <planeGeometry args={[596, 1000]} />
+                        <meshStandardMaterial color="#eeeeee" roughness={1.0} metalness={0} />
+                    </mesh>
+                    <mesh position={[0, 0, -296]}>
+                        <planeGeometry args={[596, 1000]} />
+                        <meshStandardMaterial color="#eeeeee" roughness={1.0} metalness={0} />
+                    </mesh>
+                    <mesh position={[-296, 0, 0]}>
+                        <planeGeometry args={[1000, 596]} />
+                        <meshStandardMaterial color="#eeeeee" roughness={1.0} metalness={0} />
+                    </mesh>
+                    <mesh position={[296, 0, 0]}>
+                        <planeGeometry args={[1000, 596]} />
+                        <meshStandardMaterial color="#eeeeee" roughness={1.0} metalness={0} />
+                    </mesh>
+                </group>
             </RigidBody>
 
-            {/* Main Kitchen Table Sides */}
-            <group position={[0, -502, 0]}>
-                <mesh position={[0, 0, 296]}>
-                    <boxGeometry args={[596, 1000, 4]} />
-                    <meshStandardMaterial color="#eeeeee" roughness={1.0} metalness={0} />
-                </mesh>
-                <mesh position={[0, 0, -296]}>
-                    <boxGeometry args={[596, 1000, 4]} />
-                    <meshStandardMaterial color="#eeeeee" roughness={1.0} metalness={0} />
-                </mesh>
-                <mesh position={[-296, 0, 0]}>
-                    <boxGeometry args={[4, 1000, 596]} />
-                    <meshStandardMaterial color="#eeeeee" roughness={1.0} metalness={0} />
-                </mesh>
-                <mesh position={[296, 0, 0]}>
-                    <boxGeometry args={[4, 1000, 596]} />
-                    <meshStandardMaterial color="#eeeeee" roughness={1.0} metalness={0} />
-                </mesh>
-            </group>
-
             {/* 2. Platform 1 (Spawning Area) */}
+            {/* podium riser */}
             <group position={[0, 101.5, 10]} rotation={[0, 0, 0]}>
                 <TextDrei
                     position={[0, 0.2, -0.51]}
@@ -419,16 +400,116 @@ export default function Arena() {
                     </mesh>
                 </RigidBody>
             </group>
-            <RigidBody type="fixed" position={[0, 100, 0]} colliders="cuboid">
-                <mesh receiveShadow>
-                    <boxGeometry args={[70, 2, 30]} />
-                    <meshStandardMaterial transparent opacity={0} />
+            {/* 2. Platform 1 floor (Spawning Area) */}
+            <RigidBody type="fixed" position={[0, 101, 0]} colliders="cuboid">
+                <mesh receiveShadow position={[0, 0, 0]} rotation={[-Math.PI / 2, 0, 0]}>
+                    <planeGeometry args={[49.5, 99]} />
+                    <meshStandardMaterial
+                        map={darkWoodTexture}
+                        bumpMap={darkWoodTexture}
+                        bumpScale={(10, 10)}
+                        roughness={0.6}
+                    />
                 </mesh>
             </RigidBody>
-            <mesh position={[0, 101.01, 0]} receiveShadow rotation={[-Math.PI / 2, 0, 0]}>
-                <planeGeometry args={[70, 30]} />
-                <meshStandardMaterial map={darkWoodTexture} roughness={0.4} />
-            </mesh>
+            {/* pendant-light */}
+            <group position={[0, 100, 0]} rotation={[0, 0, 0]}>
+                <RigidBody
+                    type="fixed"
+                    position={[0, 0, -50]}
+                    rotation={[22.5 * (Math.PI / 180), 0, 0]}
+                    colliders="cuboid">
+                    <mesh receiveShadow>
+                        <extrudeGeometry
+                            args={[
+                                new THREE.Shape()
+                                .moveTo(-31, -15)
+                                .lineTo(31, -15)
+                                .lineTo(23.5, 4)
+                                .lineTo(-23.5, 4)
+                                .closePath(),
+                                {
+                                    depth: 0.25,
+                                    bevelEnabled: false,
+                                },
+                            ]}
+                        />
+                        <meshStandardMaterial color="#25c1ff" metalness={0} roughness={0.3} envMapIntensity={8} />
+                    </mesh>
+                </RigidBody>
+                <RigidBody
+                    type="fixed"
+                    position={[0, 0, 50]}
+                    rotation={[-22.5 * (Math.PI / 180), 0, 0]}
+                    colliders="cuboid">
+                    <mesh receiveShadow>
+                        <extrudeGeometry
+                            args={[
+                                new THREE.Shape()
+                                .moveTo(-31, -15)
+                                .lineTo(31, -15)
+                                .lineTo(23.5, 4)
+                                .lineTo(-23.5, 4)
+                                .closePath(),
+                                {
+                                    depth: 0.25,
+                                    bevelEnabled: false,
+                                },
+                            ]}
+                        />
+                        <meshStandardMaterial color="#25c1ff" metalness={0} roughness={0.3} envMapIntensity={8} />
+                    </mesh>
+                </RigidBody>
+                {/* Pendant sides rotated 90deg */}
+                <group position={[0, 0, 0]} rotation={[0, 90 * (Math.PI / 180), 0]}>
+                    <RigidBody
+                        type="fixed"
+                        position={[0, 0, -25]}
+                        rotation={[22.5 * (Math.PI / 180), 0, 0]}
+                        colliders="cuboid">
+                        <mesh receiveShadow>
+                            <extrudeGeometry
+                                args={[
+                                    new THREE.Shape()
+                                    .moveTo(-55.5, -15)
+                                    .lineTo(55.5, -15)
+                                    .lineTo(48.5, 4)
+                                    .lineTo(-48.5, 4)
+                                    .closePath(),
+                                    {
+                                        depth: 0.25,
+                                        bevelEnabled: false,
+                                    },
+                                ]}
+                            />
+                            <meshStandardMaterial color="#25c1ff" metalness={0} roughness={0.3} envMapIntensity={8} />
+                        </mesh>
+                    </RigidBody>
+                    <RigidBody
+                        type="fixed"
+                        position={[0, 0, 25]}
+                        rotation={[-22.5 * (Math.PI / 180), 0, 0]}
+                        colliders="cuboid">
+                        <mesh receiveShadow>
+                            <extrudeGeometry
+                                args={[
+                                    new THREE.Shape()
+                                    .moveTo(-55.5, -15)
+                                    .lineTo(55.5, -15)
+                                    .lineTo(48.5, 4)
+                                    .lineTo(-48.5, 4)
+                                    .closePath(),
+                                    {
+                                        depth: 0.25,
+                                        bevelEnabled: false,
+                                    },
+                                ]}
+                            />
+                            <meshStandardMaterial color="#25c1ff" metalness={0} roughness={0.3} envMapIntensity={8} />
+                        </mesh>
+                    </RigidBody>
+                </group>
+            </group>
             <mesh position={[0, 98.99, 0]} receiveShadow rotation={[Math.PI / 2, 0, 0]}>
                 <planeGeometry args={[70, 30]} />
                 <meshStandardMaterial color="#eeeeee" roughness={1.0} metalness={0} />
@@ -459,58 +540,6 @@ export default function Arena() {
             </mesh>
 
             <ArenaLightRays />
-
-            {/* Platform Boundaries */}
-            <group position={[0, 100, 0]}>
-                <RigidBody type="fixed" position={[0, 2, 15]} collisionGroups={0x0002ffff}>
-                    {" "}
-                    <CuboidCollider args={[35, 2, 0.5]} />{" "}
-                </RigidBody>
-                <RigidBody type="fixed" position={[35, 2, 0]} collisionGroups={0x0002ffff}>
-                    {" "}
-                    <CuboidCollider args={[0.5, 2, 15]} />{" "}
-                </RigidBody>
-                <RigidBody type="fixed" position={[-35, 2, 0]} collisionGroups={0x0002ffff}>
-                    {" "}
-                    <CuboidCollider args={[0.5, 2, 15]} />{" "}
-                </RigidBody>
-                <RigidBody type="fixed" position={[21.25, 2, -15]} collisionGroups={0x0002ffff}>
-                    {" "}
-                    <CuboidCollider args={[13.75, 2, 0.5]} />{" "}
-                </RigidBody>
-                <RigidBody type="fixed" position={[-21.25, 2, -15]} collisionGroups={0x0002ffff}>
-                    {" "}
-                    <CuboidCollider args={[13.75, 2, 0.5]} />{" "}
-                </RigidBody>
-                <RigidBody type="fixed" position={[7.5, 2, -22.5]} collisionGroups={0x0002ffff}>
-                    {" "}
-                    <CuboidCollider args={[0.5, 2, 7.5]} />{" "}
-                </RigidBody>
-                <RigidBody type="fixed" position={[-7.5, 2, -22.5]} collisionGroups={0x0002ffff}>
-                    {" "}
-                    <CuboidCollider args={[0.5, 2, 7.5]} />{" "}
-                </RigidBody>
-                <RigidBody type="fixed" position={[21.25, 2, -30]} collisionGroups={0x0002ffff}>
-                    {" "}
-                    <CuboidCollider args={[13.75, 2, 0.5]} />{" "}
-                </RigidBody>
-                <RigidBody type="fixed" position={[-21.25, 2, -30]} collisionGroups={0x0002ffff}>
-                    {" "}
-                    <CuboidCollider args={[13.75, 2, 0.5]} />{" "}
-                </RigidBody>
-                <RigidBody type="fixed" position={[35, 2, -45]} collisionGroups={0x0002ffff}>
-                    {" "}
-                    <CuboidCollider args={[0.5, 2, 15]} />{" "}
-                </RigidBody>
-                <RigidBody type="fixed" position={[-35, 2, -45]} collisionGroups={0x0002ffff}>
-                    {" "}
-                    <CuboidCollider args={[0.5, 2, 15]} />{" "}
-                </RigidBody>
-                <RigidBody type="fixed" position={[0, 2, -60]} collisionGroups={0x0002ffff}>
-                    {" "}
-                    <CuboidCollider args={[35, 2, 0.5]} />{" "}
-                </RigidBody>
-            </group>
 
             {/* SKIN PODIUMS (These are the "Blue walk on buttons" that switch skin) */}
             <SkinPodium character="Avo" position={[-10, 102, 12.5]} padOffset={[0, -1, -5]} />
@@ -545,66 +574,6 @@ export default function Arena() {
                     </mesh>
                 </group>
             )}
-
-            {/* 3. Platform 2 */}
-            <RigidBody type="fixed" position={[0, 100, -45]} colliders="cuboid">
-                <mesh receiveShadow>
-                    <boxGeometry args={[70, 2, 30]} />
-                    <meshStandardMaterial transparent opacity={0} />
-                </mesh>
-            </RigidBody>
-            <mesh position={[0, 101.01, -45]} receiveShadow rotation={[-Math.PI / 2, 0, 0]}>
-                <planeGeometry args={[70, 30]} />
-                <meshStandardMaterial map={darkWoodTexture} roughness={0.4} />
-            </mesh>
-            <mesh position={[0, 98.99, -45]} receiveShadow rotation={[Math.PI / 2, 0, 0]}>
-                <planeGeometry args={[70, 30]} />
-                <meshStandardMaterial color="#eeeeee" roughness={1.0} metalness={0} />
-            </mesh>
-            <group position={[0, 100, -45]}>
-                <mesh position={[0, 0, 15]} receiveShadow>
-                    <planeGeometry args={[70, 2]} />
-                    <meshStandardMaterial map={darkWoodTexture} roughness={0.4} />
-                </mesh>
-                <mesh position={[0, 0, -15]} receiveShadow rotation={[0, Math.PI, 0]}>
-                    <planeGeometry args={[70, 2]} />
-                    <meshStandardMaterial map={darkWoodTexture} roughness={0.4} />
-                </mesh>
-                <mesh position={[-35, 0, 0]} receiveShadow rotation={[0, Math.PI / 2, 0]}>
-                    <planeGeometry args={[30, 2]} />
-                    <meshStandardMaterial map={darkWoodTexture} roughness={0.4} />
-                </mesh>
-                <mesh position={[35, 0, 0]} receiveShadow rotation={[0, -Math.PI / 2, 0]}>
-                    <planeGeometry args={[30, 2]} />
-                    <meshStandardMaterial map={darkWoodTexture} roughness={0.4} />
-                </mesh>
-            </group>
-
-            {/* 4. Connecting Bridge */}
-            <RigidBody type="fixed" position={[0, 100, -22.5]} colliders="cuboid">
-                <mesh receiveShadow>
-                    <boxGeometry args={[15, 2.0, 20]} />
-                    <meshStandardMaterial transparent opacity={0} />
-                </mesh>
-            </RigidBody>
-            <mesh position={[0, 101.01, -22.5]} receiveShadow rotation={[-Math.PI / 2, 0, 0]}>
-                <planeGeometry args={[15, 20]} />
-                <meshStandardMaterial map={darkWoodTexture} roughness={0.4} />
-            </mesh>
-            <mesh position={[0, 98.99, -22.5]} receiveShadow rotation={[Math.PI / 2, 0, 0]}>
-                <planeGeometry args={[15, 20]} />
-                <meshStandardMaterial color="#eeeeee" roughness={1.0} metalness={0} />
-            </mesh>
-            <group position={[0, 100, -22.5]}>
-                <mesh position={[7.5, 0, 0]} receiveShadow rotation={[0, -Math.PI / 2, 0]}>
-                    <planeGeometry args={[20, 2]} />
-                    <meshStandardMaterial map={darkWoodTexture} roughness={0.4} />
-                </mesh>
-                <mesh position={[-7.5, 0, 0]} receiveShadow rotation={[0, Math.PI / 2, 0]}>
-                    <planeGeometry args={[20, 2]} />
-                    <meshStandardMaterial map={darkWoodTexture} roughness={0.4} />
-                </mesh>
-            </group>
 
             {/* 5. Cereal Box Obstacles (Individual Meshes with Custom Shader) */}
             {cerealBoxes.map((box) => (

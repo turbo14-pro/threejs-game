@@ -155,7 +155,7 @@ export default function Options({onBack}) {
                         </button>
                     </div>
 
-                                       {/* SSAO */}
+                    {/* SSAO */}
                     <div className="option-item" onClick={() => toggleSetting("ssao")}>
                         <div className="option-info">
                             <span className="option-name">SSAO (Corners)</span>

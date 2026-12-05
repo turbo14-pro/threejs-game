@@ -26,7 +26,7 @@ import * as THREE from "three";
 export default function LightFollower({lightRef, playerBodyRef}) {
     const scene = useThree((state) => state.scene);
     const gl = useThree((state) => state.gl);
-    const offset = new THREE.Vector3(50, 50, 50);
+    const offset = new THREE.Vector3(0, 50, 50);
     const targetPos = new THREE.Vector3();
     const clampedTarget = new THREE.Vector3();
     const currentLightRef = useRef(null);

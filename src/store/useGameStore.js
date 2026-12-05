@@ -51,6 +51,7 @@ export const useGameStore = create(
                     latency: 0,
                     serverTick: 0,
                     desyncCount: 0,
+                    timerRemaining: 30, // seconds remaining in current phase
                 },
 
                 // --- AUDIO STATE ---
@@ -98,7 +99,23 @@ export const useGameStore = create(
 
                 // --- MULTIPLAYER ---
                 remotePlayers: {}, // { id: { pos, rot, skin, username } }
-                lastServerState: null, // { pos, tick } for local player reconciliation
+                lastServerState: null, // { pos, tick } for local player reconciliation,
+
+                // --- TINCAN STATE ---
+                tinCans: {}, // { id: { pos, rot, vel, isGrounded, color, spawnPos } }
+                setTinCans: (list) => set({tinCans: list}),
+                updateTinCan: (id, state) =>
+                    set((s) => {
+                        const newTinCans = {...s.tinCans};
+                        newTinCans[id] = {...(s.tinCans[id] || {}), ...state};
+                        return {tinCans: newTinCans};
+                    }),
+                removeTinCan: (id) =>
+                    set((s) => {
+                        const newTinCans = {...s.tinCans};
+                        delete newTinCans[id];
+                        return {tinCans: newTinCans};
+                    }),
 
                 // --- CPU BOTS ---
                 // Fixed roster: every match runs 3 bots on normal skill. The lobby has
@@ -205,6 +222,7 @@ export const useGameStore = create(
                 setNetworkStatus: (status) => set((s) => ({game: {...s.game, networkStatus: status}})),
                 setLatency: (ms) => set((s) => ({game: {...s.game, latency: ms}})),
                 setServerTick: (tick) => set((s) => ({game: {...s.game, serverTick: tick}})),
+                setTimer: (seconds) => set((s) => ({game: {...s.game, timerRemaining: seconds}})),
                 incrementDesyncCount: () => set((s) => ({game: {...s.game, desyncCount: s.game.desyncCount + 1}})),
                 resetDesyncCount: () => set((s) => ({game: {...s.game, desyncCount: 0}})),
 
@@ -632,7 +650,7 @@ export const useGameStore = create(
                     // Re-initialize player.position (not persisted) so LightFollower
                     // can track the player from the first frame after reload.
                     if (state.player && !state.player.position) {
-                        state.player.position = { x: 0, y: 0, z: 0 };
+                        state.player.position = {x: 0, y: 0, z: 0};
                     }
                     try {
                         soundManager?.setMasterVolume?.(state.audio.masterVolume);

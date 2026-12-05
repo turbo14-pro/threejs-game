@@ -63,7 +63,7 @@ function hashState(players) {
 worker.on("message", (msg) => {
     switch (msg.type) {
         case "snapshot": {
-            const {players: playerList, obstacles, serverTick} = msg;
+            const {players: playerList, obstacles, serverTick, tinCans} = msg;
 
             // Track all positions for bot AI
             for (const p of playerList) {
@@ -111,7 +111,13 @@ worker.on("message", (msg) => {
                     viewerState.set(ws, {hash: currentHash, players: interpolated});
 
                     if (interpolated.length > 0) {
-                        const viewerPayload = {type: "snapshot", p: interpolated, o: obstacles, t: serverTick};
+                        const viewerPayload = {
+                            type: "snapshot",
+                            p: interpolated,
+                            o: obstacles,
+                            t: serverTick,
+                            tc: tinCans,
+                        };
                         ws.send(encode(viewerPayload), {binary: true});
                     }
                 }
@@ -213,6 +219,112 @@ wss.on("connection", (ws) => {
                         type: "addBot",
                         playerId: msg.playerId || `bot-${Date.now()}`,
                     });
+                    break;
+                }
+
+                case "addTinCan": {
+                    // Forward addTinCan to physics worker
+                    worker.postMessage({
+                        type: "addTinCan",
+                        tinCanId: msg.tinCanId,
+                        position: msg.position,
+                        rotation: msg.rotation,
+                        color: msg.color,
+                        mass: msg.mass,
+                        linearDamping: msg.linearDamping,
+                        angularDamping: msg.angularDamping,
+                    });
+                    break;
+                }
+
+                case "sendTinCanSetup": {
+                    // Server receives signal to spawn TinCans deterministically
+                    // with seed 43 (matching Arena.jsx)
+                    if (msg.seed === 43 && !tinCansInitialized) {
+                        tinCansInitialized = true;
+                        worker.postMessage({
+                            type: "initializeTinCans",
+                            seed: 43,
+                        });
+                    }
+                    break;
+                }
+
+                // --- MATCHPHASE & TIMER BROADCAST HANDLER ---
+                case "setMatchPhase": {
+                    const {phase, timer} = msg;
+                    matchPhase = phase;
+                    timerRemaining = timer ?? matchPhase === "BATTLE" ? BATTLE_DURATION : LOBBY_DURATION;
+
+                    // Broadcast phase change to all clients
+                    const phaseMsg = {type: "phase_change", phase, timer: timerRemaining};
+
+                    // Handle phase transitions - initialize/reset tinCans
+                    if (matchPhase === "BATTLE") {
+                        // Initialize tinCans with new deterministic seed on battle start
+                        tinCanSeed = Math.floor(Math.random() * 10000) + 1;
+                        worker.postMessage({
+                            type: "initializeTinCans",
+                            seed: tinCanSeed,
+                        });
+                    } else if (matchPhase === "LOBBY") {
+                        // Reset for next battle - tinCans will be re-initialized
+                        tinCansInitialized = false;
+                    }
+                    const phasePayload = encode(phaseMsg);
+                    for (const ws of wss.clients) {
+                        if (ws.readyState === WebSocket.OPEN) {
+                            ws.send(phasePayload, {binary: true});
+                        }
+                    }
+
+                    // Handle phase transitions
+                    if (matchPhase === "BATTLE") {
+                        // Initialize tinCans with new seed on battle start
+                        if (!tinCansInitialized) {
+                            tinCanSeed = Math.floor(Math.random() * 10000) + 1;
+                            tinCansInitialized = true;
+                            worker.postMessage({
+                                type: "initializeTinCans",
+                                seed: tinCanSeed,
+                            });
+                        }
+                    } else if (matchPhase === "LOBBY") {
+                        // TinCans will respawn on next BATTLE phase with new seed
+                        tinCansInitialized = false;
+                    }
+                    break;
+                }
+
+                case "timer_tick": {
+                    timerRemaining = msg.remaining;
+                    // Check if timer reached 0 for phase transition
+                    if (timerRemaining <= 0) {
+                        if (matchPhase === "BATTLE") {
+                            matchPhase = "LOBBY";
+                            timerRemaining = LOBBY_DURATION;
+                        } else {
+                            matchPhase = "BATTLE";
+                            timerRemaining = BATTLE_DURATION;
+                            // Initialize tinCans with new seed for next battle
+                            if (!tinCansInitialized) {
+                                tinCanSeed = Math.floor(Math.random() * 10000) + 1;
+                                tinCansInitialized = true;
+                                worker.postMessage({
+                                    type: "initializeTinCans",
+                                    seed: tinCanSeed,
+                                });
+                            }
+                        }
+                        // Broadcast the phase transition
+                        const phaseMsg = {type: "phase_change", phase: matchPhase, timer: timerRemaining};
+                        const phasePayload = encode(phaseMsg);
+                        for (const ws of wss.clients) {
+                            if (ws.readyState === WebSocket.OPEN) {
+                                ws.send(phasePayload, {binary: true});
+                            }
+                        }
+                    }
                     break;
                 }
 
