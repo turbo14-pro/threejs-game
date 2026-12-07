@@ -5,7 +5,7 @@ import {useThree, useFrame} from "@react-three/fiber";
 import {useGameStore} from "../../store/useGameStore";
 import LightFollower from "./LightFollower";
 
-export default function EnvironmentSetup({rigidBodyRef}) {
+export default function EnvironmentSetup() {
     const {scene, gl} = useThree();
     const texture = useTexture("skybox/skybox-kitchen.webp");
     const settings = useGameStore((state) => state.settings);
@@ -99,7 +99,7 @@ export default function EnvironmentSetup({rigidBodyRef}) {
             if (gl.shadowMap) gl.shadowMap.needsUpdate = true;
         }, 500);
         return () => clearTimeout(id);
-    }, [scene, gl, rigidBodyRef]); // Re-run when rigidBodyRef changes (player spawns in after Start Game pressed)
+    }, [scene, gl]); // Re-run when rigidBodyRef changes (player spawns in after Start Game pressed)
 
     return (
         <>
@@ -129,7 +129,7 @@ export default function EnvironmentSetup({rigidBodyRef}) {
                 shadow-radius={shadowRadius}
             />
             {/* Keeps the sun rigged to the player every frame */}
-            <LightFollower lightRef={sunLightRef} playerBodyRef={rigidBodyRef} />
+            <LightFollower lightRef={sunLightRef} />
 
             <directionalLight
                 position={[-150, 200, -300]}

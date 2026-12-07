@@ -1,6 +1,7 @@
 import {useFrame, useThree} from "@react-three/fiber";
 import {useRef} from "react";
 import * as THREE from "three";
+import {useGameStore} from "../../store/useGameStore";
 
 /**
  * LightFollower
@@ -16,14 +17,11 @@ import * as THREE from "three";
  * Handles light remounts (triggered by shadow quality key changes) by
  * removing the previous light's target from the scene.
  *
- * @param {{lightRef: import("react").RefObject<import("three").DirectionalLight>,
- *         playerBodyRef: import("react").RefObject<RigidBody>}} props
+ * @param {{lightRef: import("react").RefObject<import("three").DirectionalLight>}} props
  *        `lightRef` points at the shadow-casting directional light to drive.
- *        `playerBodyRef` ref to the player's Rapier RigidBody (used for direct
- *        physics position instead of store read to avoid selector staleness).
  * @returns {null} This component renders no scene objects.
  */
-export default function LightFollower({lightRef, playerBodyRef}) {
+export default function LightFollower({lightRef}) {
     const scene = useThree((state) => state.scene);
     const gl = useThree((state) => state.gl);
     const offset = new THREE.Vector3(0, 50, 50);
@@ -63,35 +61,36 @@ export default function LightFollower({lightRef, playerBodyRef}) {
             scene.add(light.target);
         }
 
-        // Read the player's LIVE physics position from the shared Rapier rigid
-        // body ref (created in GameCanvas, populated by PlayerController's
-        // <RigidBody>, and read here every frame). Rapier's translation() returns
-        // a vector with .x/.y/.z (NOT an array).
-        let pos = new THREE.Vector3(0, 0, 0);
-        const body = playerBodyRef?.current;
-        if (body) {
-            const t = body.translation();
-            if (Number.isFinite(t.x) && Number.isFinite(t.y) && Number.isFinite(t.z)) {
-                pos.set(t.x, t.y, t.z);
-            }
+        // Read the player's position from the store (updated by PlayerController each frame).
+        // This avoids "recursive use of an object detected" errors from reading the
+        // Rapier body during the physics step.
+        const pos = useGameStore.getState().player.position;
+        if (!pos || !Number.isFinite(pos.x) || !Number.isFinite(pos.y) || !Number.isFinite(pos.z)) {
+            return;
         }
 
         // Desired light position: player + fixed offset
-        targetPos.copy(pos).add(offset);
+        targetPos.set(pos.x, pos.y, pos.z).add(offset);
 
         // Clamp the light position to a 240 m radius around the player (4x increase for better shadow coverage).
         const maxDistance = 240;
-        const distance = pos.distanceTo(targetPos);
-        if (distance > maxDistance) {
-            const scale = maxDistance / distance;
-            clampedTarget.copy(pos).addScaledVector(offset, scale);
+        const distance = Math.sqrt(pos.x * pos.x + pos.y * pos.y + pos.z * pos.z); // distance from origin
+        // Actually we want distance from player to target
+        const playerToTargetDist = Math.sqrt(
+            (targetPos.x - pos.x) ** 2 +
+            (targetPos.y - pos.y) ** 2 +
+            (targetPos.z - pos.z) ** 2
+        );
+        if (playerToTargetDist > maxDistance) {
+            const scale = maxDistance / playerToTargetDist;
+            clampedTarget.set(pos.x, pos.y, pos.z).addScaledVector(offset, scale);
             light.position.copy(clampedTarget);
         } else {
             light.position.copy(targetPos);
         }
 
         // Target the player directly so the shadow frustum centers on them.
-        light.target.position.copy(pos);
+        light.target.position.set(pos.x, pos.y, pos.z);
         light.target.updateMatrixWorld(true);
 
         // Force material needsUpdate after light position is set,

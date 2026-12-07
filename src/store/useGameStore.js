@@ -99,6 +99,8 @@ export const useGameStore = create(
 
                 // --- MULTIPLAYER ---
                 remotePlayers: {}, // { id: { pos, rot, skin, username } }
+                wsRef: null, // WebSocket reference for sending messages
+                setWsRef: (ws) => set({wsRef: ws}),
                 lastServerState: null, // { pos, tick } for local player reconciliation,
 
                 // --- TINCAN STATE ---
@@ -120,7 +122,8 @@ export const useGameStore = create(
                 // --- CPU BOTS ---
                 // Fixed roster: every match runs 3 bots on normal skill. The lobby has
                 // no selectors, so the count and difficulty are constants, not state.
-                bots: buildBotRoster({count: DEFAULT_BOT_COUNT, difficulty: DEFAULT_BOT_DIFFICULTY}),
+                // Use deterministic seed (0x12345678) to match server's botNameSeed
+                bots: buildBotRoster({count: DEFAULT_BOT_COUNT, difficulty: DEFAULT_BOT_DIFFICULTY, seed: 0x12345678}),
                 botCount: DEFAULT_BOT_COUNT, // always 3
                 botDifficulty: DEFAULT_BOT_DIFFICULTY, // always normal
                 matchScore: {player: 0, bots: 0}, // drives adaptive bot difficulty
@@ -179,7 +182,8 @@ export const useGameStore = create(
 
                 // --- POWER-UP STATE ---
                 powerUp: null, // { category: 'jump'|'speed'|'dash'|'slide', rarity: 'bronze'|'silver'|'gold'|'diamond', expiresAt: number } or null
-                coinCount: 0, // Number of active power-up coins on map
+                powerUps: [], // Server-authoritative power-up coins: [{ id, position, category, rarity }]
+                coinCount: 0, // Number of active power-up coins on map (legacy, for UI)
 
                 // --- NOTIFICATION ---
                 notification: null, // { category, rarity, id } or null
@@ -431,15 +435,16 @@ export const useGameStore = create(
                 // Locked: every match runs 3 bots on normal skill. The setters are kept
                 // as no-ops so old callers/tests don't crash — they always rebuild the
                 // fixed roster.
+                // Use deterministic seed (0x12345678) to match server's botNameSeed
                 setBotCount: () =>
                     set(() => ({
                         botCount: DEFAULT_BOT_COUNT,
-                        bots: buildBotRoster({count: DEFAULT_BOT_COUNT, difficulty: DEFAULT_BOT_DIFFICULTY}),
+                        bots: buildBotRoster({count: DEFAULT_BOT_COUNT, difficulty: DEFAULT_BOT_DIFFICULTY, seed: 0x12345678}),
                     })),
                 setBotDifficulty: () =>
                     set(() => ({
                         botDifficulty: DEFAULT_BOT_DIFFICULTY,
-                        bots: buildBotRoster({count: DEFAULT_BOT_COUNT, difficulty: DEFAULT_BOT_DIFFICULTY}),
+                        bots: buildBotRoster({count: DEFAULT_BOT_COUNT, difficulty: DEFAULT_BOT_DIFFICULTY, seed: 0x12345678}),
                     })),
                 addMatchScore: (side, amount = 1) =>
                     set((s) => ({
@@ -616,7 +621,24 @@ export const useGameStore = create(
 
                 clearPowerUp: () => set({powerUp: null}),
 
-                // Coin count management
+                // Server-authoritative power-up state. The server owns both the
+                // coin list and the collector's active power-up; these setters
+                // are how snapshots/messages land in the store.
+                setPowerUps: (powerUps) => set({powerUps}),
+                setServerPowerUp: (powerUp) => set({powerUp}),
+
+                // Server-authoritative power-up management
+                addPowerUp: (powerUp) => set((s) => ({
+                    powerUps: [...s.powerUps, powerUp],
+                    coinCount: s.coinCount + 1,
+                })),
+                removePowerUp: (powerUpId) => set((s) => ({
+                    powerUps: s.powerUps.filter(p => p.id !== powerUpId),
+                    coinCount: Math.max(0, s.coinCount - 1),
+                })),
+                clearPowerUps: () => set({powerUps: [], coinCount: 0}),
+
+                // Coin count management (legacy)
                 incrementCoinCount: () => set((s) => ({coinCount: s.coinCount + 1})),
                 decrementCoinCount: () => set((s) => ({coinCount: Math.max(0, s.coinCount - 1)})),
             }),

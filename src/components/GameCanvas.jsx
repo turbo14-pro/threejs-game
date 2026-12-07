@@ -22,7 +22,7 @@ export default function GameCanvas({sendUpdate}) {
 
     return (
         <>
-            <EnvironmentSetup rigidBodyRef={rigidBodyRef} />
+            <EnvironmentSetup />
             <SoundListener />
             <AmbientBed />
             <AmbientSFX />

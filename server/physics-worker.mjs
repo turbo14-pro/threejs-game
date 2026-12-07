@@ -43,8 +43,9 @@ import {
     getSpeed,
 } from "../src/utils/baseGame.js";
 
-// Import power-up effects for jump count adjustment
-import {POWERUP_EFFECTS} from "../src/config/playerConfig.js";
+// Import power-up effects/durations for jump count and lifetime handling
+import {POWERUP_DURATIONS, POWERUP_EFFECTS} from "../src/config/playerConfig.js";
+import {isPowerUpExpired, getSpeedMultiplier, normalizePowerUp} from "./powerUpEffects.js";
 
 // --- TINCAN STATE (authoritative server simulation) ---
 // Map of tinCanId -> { body, pos, rot, vel, color, isGrounded, spawnPos }
@@ -165,6 +166,53 @@ const players = new Map(); // playerId -> { body, inputBuffer, lastProcessedSequ
 // --- OBSTACLE STATE (cereal boxes from server/index.js seed(42)) ---
 const obstacles = []; // { x, y, z, w, h, d }
 
+// --- BOT SPAWNING (random arena-floor drop points) ---
+// Bots drop from BOT_SPAWN_Y and fall straight to the arena floor (top y=0),
+// never onto the lobby platform at y=100.
+const BOT_SPAWN_Y = 30;
+const BOT_SPAWN_MIN_RADIUS = 55;
+const BOT_SPAWN_MAX_RADIUS = 230;
+const BOT_FALL_Y = -30;
+
+function isBotSpawnClear(x, z) {
+    // Reject cereal-box footprints conservatively (boxes can be rotated; use radius)
+    for (const obs of obstacles) {
+        const clearance = Math.hypot(obs.w || 30, obs.d || 12) / 2 + 6;
+        if (Math.hypot(x - obs.x, z - obs.z) < clearance) return false;
+    }
+    // Reject spawning inside another player/bot capsule
+    for (const p of players.values()) {
+        const pos = p.body.translation();
+        if (Math.hypot(x - pos.x, z - pos.z) < 15) return false;
+    }
+    // Reject tin cans (physical bodies at y=30 during BATTLE)
+    for (const can of tinCans.values()) {
+        const pos = can.pos || can.spawnPos;
+        if (pos && Math.hypot(x - pos.x, z - pos.z) < 10) return false;
+    }
+    return true;
+}
+
+function randomBotSpawn() {
+    for (let attempt = 0; attempt < 60; attempt++) {
+        const angle = Math.random() * Math.PI * 2;
+        const radius = BOT_SPAWN_MIN_RADIUS + Math.random() * (BOT_SPAWN_MAX_RADIUS - BOT_SPAWN_MIN_RADIUS);
+        const x = Math.cos(angle) * radius;
+        const z = Math.sin(angle) * radius;
+        if (isBotSpawnClear(x, z)) return [x, BOT_SPAWN_Y, z];
+    }
+    // Guaranteed-clear central zone (cereal boxes/tin cans exclude |x|<45 && -75<z<30)
+    return [0, BOT_SPAWN_Y, -20];
+}
+
+function resolveBotSpawn(spawn) {
+    if (Array.isArray(spawn) && spawn.length >= 3) return spawn;
+    if (spawn && Number.isFinite(spawn.x) && Number.isFinite(spawn.z)) {
+        return [spawn.x, Number.isFinite(spawn.y) ? spawn.y : BOT_SPAWN_Y, spawn.z];
+    }
+    return randomBotSpawn();
+}
+
 // --- INPUT HANDLING ---
 parentPort.on("message", (msg) => {
     switch (msg.type) {
@@ -203,9 +251,10 @@ parentPort.on("message", (msg) => {
         }
 
         case "addBot": {
-            const {playerId} = msg;
+            const {playerId, spawn} = msg;
+            const [sx, sy, sz] = resolveBotSpawn(spawn);
             const bodyDesc = RAPIER.RigidBodyDesc.dynamic()
-            .setTranslation(0, 110, 0)
+            .setTranslation(sx, sy, sz)
             .setLinearDamping(0.5)
             .setAdditionalMass(1.0)
             .lockRotations();
@@ -438,7 +487,17 @@ parentPort.on("message", (msg) => {
         case "setPowerUp": {
             const {playerId, powerUp} = msg;
             const p = players.get(playerId);
-            if (p) p.powerUp = powerUp || null;
+            if (!p) break;
+            // The authority sends an expiry; fall back to the rarity duration
+            // when it is missing so the worker's copy never lives forever.
+            if (!powerUp) {
+                p.powerUp = null;
+                break;
+            }
+            const expiresAt = Number.isFinite(powerUp.expiresAt)
+                ? powerUp.expiresAt
+                : Date.now() + (POWERUP_DURATIONS[powerUp.rarity] || 120) * 1000;
+            p.powerUp = {...powerUp, expiresAt};
             break;
         }
 
@@ -483,6 +542,11 @@ function simulate() {
 
     // 1. Process Inputs & Apply Forces
     for (const p of players.values()) {
+        // Expire finished power-ups before they can influence this tick.
+        if (isPowerUpExpired(p.powerUp)) {
+            p.powerUp = null;
+        }
+
         // Look up input for the current server tick from buffer
         let bufferedInput = p.inputBuffer ? p.inputBuffer.get(serverTick) : null;
         if (!bufferedInput && p.inputBuffer) {
@@ -497,13 +561,15 @@ function simulate() {
             }
         }
         const inputData = bufferedInput || p.input;
+        // Default to not sliding; the slide block below sets it true when active.
+        p.sliding = false;
 
         if (inputData) {
             const {w, a, s, d, jump, walk, dash, slide} = inputData.input;
             const camRot = inputData.camRot || p.camRot || 0;
 
             // Calculate target velocity via shared BaseGame
-            const speed = getSpeed(walk);
+            const speed = getSpeed(walk) * getSpeedMultiplier(p.powerUp);
             let {vx, vz} = computeVelocity({w, a, s, d}, camRot, speed);
 
             const currentVel = p.body.linvel();
@@ -603,7 +669,7 @@ function simulate() {
 
             if (dashPressed && playerIsGrounded && (!p.lastDashTick || serverTick - p.lastDashTick > 20)) {
                 const dashSpeed = getDashSpeed();
-                const rot = camRot;
+                const rot = Number.isFinite(camRot) ? camRot : 0;
                 // Match computeVelocity sign convention: vx = -sin(rot), vz = -cos(rot) for forward
                 const dashVx = -Math.sin(rot) * dashSpeed;
                 const dashVz = -Math.cos(rot) * dashSpeed;
@@ -623,12 +689,13 @@ function simulate() {
             // Apply Slide
             if (slide && playerIsGrounded) {
                 const slideSpeed = getSlideSpeed();
-                const rot = camRot;
+                const rot = Number.isFinite(camRot) ? camRot : 0;
                 // Match computeVelocity sign convention: vx = -sin(rot), vz = -cos(rot) for forward
                 const slideVx = -Math.sin(rot) * slideSpeed;
                 const slideVz = -Math.cos(rot) * slideSpeed;
                 vx = slideVx;
                 vz = slideVz;
+                p.sliding = true;
                 p.anim = {...p.anim, sl: true};
             } else if (!slide) {
                 if (p.anim?.sl) {
@@ -658,6 +725,20 @@ function simulate() {
         can.vel = {...can.vel, x: canVel.x, y: canVel.y, z: canVel.z};
     }
 
+    // Kill bots that fell off the arena floor and tell the main thread to respawn them
+    const fallenBots = [];
+    for (const p of players.values()) {
+        if (!p.isBot) continue;
+        const pos = p.body.translation();
+        if (!Number.isFinite(pos.y) || pos.y < BOT_FALL_Y) fallenBots.push(p);
+    }
+    for (const p of fallenBots) {
+        world.removeRigidBody(p.body);
+        players.delete(p.id);
+        parentPort.postMessage({type: "botFell", playerId: p.id});
+        debugLog(`[WORKER] Bot fell and was removed: ${p.id}`);
+    }
+
     // 3. Build snapshot — ALWAYS broadcast all players (heartbeat) so clients
     // never run out of snapshot data and freeze
     const playerList = [];
@@ -685,6 +766,8 @@ function simulate() {
             tick: p.tick,
             lastProcessedSeq: p.lastProcessedSequenceId,
             groundY: Number.isFinite(groundY) ? groundY : -1,
+            sliding: !!p.sliding,
+            powerUp: normalizePowerUp(p.powerUp),
         });
     }
 
@@ -711,7 +794,7 @@ function simulate() {
     // Send snapshot to main thread at 30Hz (every tick)
     // X, Y, Z all update together — no decoupled Y throttle
     parentPort.postMessage({type: "snapshot", players: playerList, obstacles, tinCans: tinCanList, serverTick});
-    debugLog(`[WORKER] Snapshot sent: ${playerList.length} players, ${tinCanList.length} tinCans, tick=${serverTick}`);
+    //debugLog(`[WORKER] Snapshot sent: ${playerList.length} players, ${tinCanList.length} tinCans, tick=${serverTick}`);
 }
 
 // Start simulation loop

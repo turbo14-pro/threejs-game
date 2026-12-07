@@ -4,19 +4,20 @@ import { PLAYER_BASELINE, getDashConfig, getMaxJumps, shouldEndDash } from './pl
 describe('dash config', () => {
   it('uses the baseline dash values when no power-up is active', () => {
     expect(getDashConfig()).toMatchObject({
-      duration: 0.3,
-      maxDistance: 6,
+      duration: PLAYER_BASELINE.dash.duration,
+      maxDistance: PLAYER_BASELINE.dash.maxDistance,
       maxDistanceMultiplier: 1,
-      cooldown: 1,
+      cooldown: PLAYER_BASELINE.dash.cooldown,
     });
   });
 
   it('applies dash power-up multipliers for rarities', () => {
-    expect(getDashConfig('gold')).toMatchObject({
-      duration: 0.3,
-      maxDistance: 54,
+    const goldConfig = getDashConfig('gold');
+    expect(goldConfig).toMatchObject({
+      duration: PLAYER_BASELINE.dash.duration,
+      maxDistance: PLAYER_BASELINE.dash.maxDistance * 9, // gold maxDistanceMultiplier = 9
       maxDistanceMultiplier: 9,
-      cooldown: 1,
+      cooldown: PLAYER_BASELINE.dash.cooldown,
     });
   });
 

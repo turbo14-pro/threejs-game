@@ -17,6 +17,13 @@ export const SKINS = [
         name: "Egg",
         model: "skins/skin_egg.glb",
         description: "The golden yolk.",
+        stats: {speed: 1.1, health: 90},
+    },
+    {
+        id: "hdog",
+        name: "H-Dog",
+        model: "skins/skin_hdog.glb",
+        description: "Hot Diggity Dog.",
         stats: {speed: 1.1, health: 80},
     },
 ];

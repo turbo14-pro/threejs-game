@@ -58,6 +58,7 @@
         "@vitejs/plugin-react": "^6.0.1",
         "express": "^5.2.1",
         "framer-motion": "^12.38.0",
+        "gama3d": "^0.53.0",
         "gltf-pipeline": "^4.3.0",
         "lil-gui": "^0.21.0",
         "lucide-react": "^1.70.0",

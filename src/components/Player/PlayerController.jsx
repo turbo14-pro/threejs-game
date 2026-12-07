@@ -16,7 +16,19 @@ import {
 } from "../../config/playerConfig";
 import {setLocalPlayerWorldPos, setLocalPlayerWorldVel} from "../World/items/PowerUpCoin.jsx";
 import {damageBot, applyBotKnockback, getBotVelocity} from "./botRegistry.js";
-import {BOT_COMBAT, resolveImpact} from "./BotAI.jsx";
+import {
+    computeVelocity,
+    applyJump,
+    applyDash,
+    applySlide,
+    getGroundedState,
+    getGroundY,
+    resolveImpact,
+    getWalkSpeed,
+    getSprintSpeed,
+    getDashSpeed,
+    getSlideSpeed,
+} from "../../shared/characterControl.js";
 import {soundManager, computeHitVolume} from "../../utils/SoundManager";
 import {audioFlag} from "../../utils/audioDebugFlags";
 import {useGamepad} from "../../hooks/useGamepad.js";
@@ -188,7 +200,14 @@ export default function PlayerController({sendUpdate, rigidBodyRef: sharedBodyRe
                     );
 
                     if (velValid) {
-                        rigidBodyRef.current.setLinvel({x: sVel[0], y: sVel[1], z: sVel[2]}, true);
+                        rigidBodyRef.current.setLinvel(
+                            {
+                                x: Number.isFinite(sVel[0]) ? sVel[0] : 0,
+                                y: Number.isFinite(sVel[1]) ? sVel[1] : 0,
+                                z: Number.isFinite(sVel[2]) ? sVel[2] : 0,
+                            },
+                            true
+                        );
                     }
 
                     // RE-APPLY UNACKNOWLEDGED INPUTS (client-side prediction)
@@ -205,23 +224,27 @@ export default function PlayerController({sendUpdate, rigidBodyRef: sharedBodyRe
                         const {input, camRot} = entry;
                         const {w, a, s, d, walk} = input;
 
-                        const moveX = (d ? 1 : 0) - (a ? 1 : 0);
-                        const moveZ = (s ? 1 : 0) - (w ? 1 : 0);
+                        // Use shared characterControl computeVelocity for re-application of inputs
+                        const moveInput = {
+                            w: w ? 1 : 0,
+                            a: a ? 1 : 0,
+                            s: s ? 1 : 0,
+                            d: d ? 1 : 0,
+                            mobileInputX: 0,
+                            mobileInputY: 0,
+                            gpAxesLx: 0,
+                            gpAxesLy: 0,
+                        };
+                        const speed = walk ? getWalkSpeed() : getSprintSpeed();
+                        const {vx: moveX, vz: moveZ} = computeVelocity(moveInput, camRot, speed);
 
                         if (moveX !== 0 || moveZ !== 0) {
-                            const length = Math.sqrt(moveX * moveX + moveZ * moveZ);
-                            const nx = moveX / length;
-                            const nz = moveZ / length;
-                            const rot = camRot || 0;
-                            const speed = walk
-                                ? PLAYER_BASELINE.movement.walkSpeed
-                                : PLAYER_BASELINE.movement.sprintSpeed;
-                            const vx = (nx * Math.cos(rot) + nz * Math.sin(rot)) * speed;
-                            const vz = (-nx * Math.sin(rot) + nz * Math.cos(rot)) * speed;
-
                             // Apply input velocity on top of server velocity, preserving Y
                             const currentVel = rigidBodyRef.current.linvel();
-                            rigidBodyRef.current.setLinvel({x: vx, y: currentVel.y, z: vz}, true);
+                            const safeMoveX = Number.isFinite(moveX) ? moveX : 0;
+                            const safeMoveZ = Number.isFinite(moveZ) ? moveZ : 0;
+                            const safeY = Number.isFinite(currentVel.y) ? currentVel.y : 0;
+                            rigidBodyRef.current.setLinvel({x: safeMoveX, y: safeY, z: safeMoveZ}, true);
                         }
                     });
 
@@ -237,7 +260,14 @@ export default function PlayerController({sendUpdate, rigidBodyRef: sharedBodyRe
                     if (velDiff > 5) {
                         // Significant velocity mismatch
                         debugLog("multiplayer", `Velocity drift: ${velDiff.toFixed(2)}. Correcting...`);
-                        rigidBodyRef.current.setLinvel({x: sVel[0], y: sVel[1], z: sVel[2]}, true);
+                        rigidBodyRef.current.setLinvel(
+                            {
+                                x: Number.isFinite(sVel[0]) ? sVel[0] : 0,
+                                y: Number.isFinite(sVel[1]) ? sVel[1] : 0,
+                                z: Number.isFinite(sVel[2]) ? sVel[2] : 0,
+                            },
+                            true
+                        );
                     }
                 }
 
@@ -354,7 +384,7 @@ export default function PlayerController({sendUpdate, rigidBodyRef: sharedBodyRe
     }, [animConfig, setPlayerAnimations]); // Lock animation states during jump phase
 
     // Camera & Zoom State
-    const rotationY = useRef(Math.PI);
+    const rotationY = useRef(0);
     const rotationX = useRef(0);
     const zoomDistance = useRef(12); // Default zoom
 
@@ -575,11 +605,13 @@ export default function PlayerController({sendUpdate, rigidBodyRef: sharedBodyRe
 
             // 2. Vertical pop — scaled proportionally to the knockback force
             const currentVel = rigidBodyRef.current.linvel();
+            const safeCurVX = Number.isFinite(currentVel.x) ? currentVel.x : 0;
+            const safeCurVZ = Number.isFinite(currentVel.z) ? currentVel.z : 0;
             rigidBodyRef.current.setLinvel(
                 {
-                    x: currentVel.x,
+                    x: safeCurVX,
                     y: 55 * normalizedForce,
-                    z: currentVel.z,
+                    z: safeCurVZ,
                 },
                 true
             );
@@ -776,11 +808,11 @@ export default function PlayerController({sendUpdate, rigidBodyRef: sharedBodyRe
             rigidBodyRef.current.setTranslation({x: 0, y: 103, z: 0}, true);
             rigidBodyRef.current.setLinvel({x: 0, y: 0, z: 0}, true);
             rigidBodyRef.current.setAngvel({x: 0, y: 0, z: 0}, true);
-            rotationY.current = Math.PI;
-            smoothRotY.current = Math.PI;
-            targetRotationY.current = Math.PI;
+            rotationY.current = 0;
+            smoothRotY.current = 0;
+            targetRotationY.current = 0;
             if (playerGroupRef.current) {
-                playerGroupRef.current.rotation.y = Math.PI;
+                playerGroupRef.current.rotation.y = 0;
             }
             try {
                 gl.domElement.requestPointerLock();
@@ -797,12 +829,12 @@ export default function PlayerController({sendUpdate, rigidBodyRef: sharedBodyRe
         if (playerPos.y < -250) {
             rigidBodyRef.current.setTranslation({x: 0, y: 103, z: 0}, true);
             rigidBodyRef.current.setLinvel({x: 0, y: 0, z: 0}, true);
-            rotationY.current = Math.PI;
-            smoothRotY.current = Math.PI;
-            targetRotationY.current = Math.PI;
+            rotationY.current = 0;
+            smoothRotY.current = 0;
+            targetRotationY.current = 0;
 
             if (playerGroupRef.current) {
-                playerGroupRef.current.rotation.y = Math.PI; // Match targetRotationY
+                playerGroupRef.current.rotation.y = 0; // Match targetRotationY
             }
             if (sendUpdate) sendUpdate({pos: [0, 103, 0], force: true});
             return;
@@ -836,19 +868,24 @@ export default function PlayerController({sendUpdate, rigidBodyRef: sharedBodyRe
             jumpingInput = false;
             slidingInput = false;
         } else {
-            moveX =
-                (keys.right ? 1 : 0) -
-                (keys.left ? 1 : 0) +
-                finiteNum(mobileInput.x) +
-                (gp ? finiteNum(gp.axes.lx) : 0);
-            moveZ =
-                (keys.backward ? 1 : 0) -
-                (keys.forward ? 1 : 0) -
-                finiteNum(mobileInput.y) +
-                (gp ? finiteNum(gp.axes.ly) : 0);
-            if (!Number.isFinite(moveX)) moveX = 0;
-            if (!Number.isFinite(moveZ)) moveZ = 0;
+            // Use shared characterControl computeVelocity for movement
+            const moveInput = {
+                w: keys.forward ? 1 : 0,
+                a: keys.left ? 1 : 0,
+                s: keys.backward ? 1 : 0,
+                d: keys.right ? 1 : 0,
+                mobileInputX: finiteNum(mobileInput.x),
+                mobileInputY: finiteNum(mobileInput.y),
+                gpAxesLx: gp ? finiteNum(gp.axes.lx) : 0,
+                gpAxesLy: gp ? finiteNum(gp.axes.ly) : 0,
+            };
+            // walkingInput must be determined BEFORE calling getSpeed
             walkingInput = !!(keys.walk || mobileInput.walk || (gp && gp.buttons[6] && gp.buttons[6].pressed));
+            const speed = walkingInput ? getWalkSpeed() : getSprintSpeed();
+            // Assign to existing variables (no const/let - they're already declared above)
+            const vel = computeVelocity(moveInput, rotationY.current, speed);
+            moveX = vel.vx;
+            moveZ = vel.vz;
             jumpingInput = !!(keys.jump || mobileInput.jump || (gp && gp.buttons[2] && gp.buttons[2].pressed));
             slidingInput = !!(keys.slide || mobileInput.slide || (gp && gp.buttons[7] && gp.buttons[7].pressed));
         }
@@ -879,7 +916,9 @@ export default function PlayerController({sendUpdate, rigidBodyRef: sharedBodyRe
                     playerGroupRef.current.quaternion.copy(targetQuat);
                 }
                 // Snap pre-dash velocity to zero so dash speed is clean
-                rigidBodyRef.current.setLinvel({x: 0, y: rigidBodyRef.current.linvel().y, z: 0}, true);
+                const preDashVel = rigidBodyRef.current.linvel();
+                const safePreDashY = Number.isFinite(preDashVel.y) ? preDashVel.y : 0;
+                rigidBodyRef.current.setLinvel({x: 0, y: safePreDashY, z: 0}, true);
                 // Enable radial blur
                 useGameStore.getState().setDashBlur(true);
                 // Trigger rippleDisplace on dash (not shockwave)
@@ -922,7 +961,8 @@ export default function PlayerController({sendUpdate, rigidBodyRef: sharedBodyRe
                 isDashing.current = false;
                 setIsDashingVisual(false);
                 dashCooldown.current = getDashConfig(useGameStore.getState().powerUp?.rarity).cooldown;
-                rigidBodyRef.current.setLinvel({x: 0, y: vel.y, z: 0}, true);
+                const safeY = Number.isFinite(vel.y) ? vel.y : 0;
+                rigidBodyRef.current.setLinvel({x: 0, y: safeY, z: 0}, true);
                 useGameStore.getState().setDashBlur(false);
                 debugLog("dash", "DASH ENDED");
                 // Start rapid fade-out of the dash sound when dash ends.
@@ -1001,11 +1041,9 @@ export default function PlayerController({sendUpdate, rigidBodyRef: sharedBodyRe
             return;
         }
 
-        // Determine movement direction vector
-        frontVector.set(0, 0, moveZ);
-        sideVector.set(-moveX, 0, 0);
-        direction.subVectors(frontVector, sideVector);
-        const moving = direction.lengthSq() > 0.01;
+        // moveX/moveZ from computeVelocity are ALREADY world-space velocities (rotated by camRot).
+        // Use them directly - no need to build a direction vector.
+        const moving = moveX !== 0 || moveZ !== 0;
 
         // DEBUG: Only log if we are moving or if we just stopped
         if (moving || isMoving) {
@@ -1031,10 +1069,13 @@ export default function PlayerController({sendUpdate, rigidBodyRef: sharedBodyRe
             direction.multiplyScalar(1.5);
             // Ensure we don't carry upward momentum when starting a slide
             const curVel = rigidBodyRef.current.linvel();
-            rigidBodyRef.current.setLinvel({x: curVel.x, y: Math.min(curVel.y, 0), z: curVel.z}, true);
+            const safeCurX = Number.isFinite(curVel.x) ? curVel.x : 0;
+            const safeCurY = Number.isFinite(curVel.y) ? curVel.y : 0;
+            const safeCurZ = Number.isFinite(curVel.z) ? curVel.z : 0;
+            rigidBodyRef.current.setLinvel({x: safeCurX, y: Math.min(safeCurY, 0), z: safeCurZ}, true);
             // Force player down a little to stay close to ground
             // removed duplicate curVel declaration
-            rigidBodyRef.current.setLinvel({x: curVel.x, y: -5, z: curVel.z}, true);
+            rigidBodyRef.current.setLinvel({x: safeCurX, y: -5, z: safeCurZ}, true);
             // --- AUDIO DEBUG (bisect step 1) -------------------------------------
             // The slide-sound block is gated behind the `slideSound` debug flag
             // so we can toggle it from the console during bisecting.
@@ -1221,7 +1262,9 @@ export default function PlayerController({sendUpdate, rigidBodyRef: sharedBodyRe
                 // This provides snappy feedback while the launch animation continues visually.
                 const triggerTime = Math.max(0.05, (config.launchFrames - 6) / 30);
                 if (!physicsJumpTriggered.current && jumpTimer.current <= triggerTime) {
-                    rigidBodyRef.current.setLinvel({x: currentVelocity.x, y: 38, z: currentVelocity.z}, true);
+                    const safeCurVX = Number.isFinite(currentVelocity.x) ? currentVelocity.x : 0;
+                    const safeCurVZ = Number.isFinite(currentVelocity.z) ? currentVelocity.z : 0;
+                    rigidBodyRef.current.setLinvel({x: safeCurVX, y: 38, z: safeCurVZ}, true);
                     physicsJumpTriggered.current = true;
                 }
 
@@ -1242,7 +1285,9 @@ export default function PlayerController({sendUpdate, rigidBodyRef: sharedBodyRe
                 !prevJumpingInput.current &&
                 jumpCount < maxJumps - 1
             ) {
-                rigidBodyRef.current.setLinvel({x: currentVelocity.x, y: 35, z: currentVelocity.z}, true);
+                const safeCurVX = Number.isFinite(currentVelocity.x) ? currentVelocity.x : 0;
+                const safeCurVZ = Number.isFinite(currentVelocity.z) ? currentVelocity.z : 0;
+                rigidBodyRef.current.setLinvel({x: safeCurVX, y: 35, z: safeCurVZ}, true);
                 setJumpCount(jumpCount + 1);
                 currentPhase = "doublejump";
 
@@ -1269,7 +1314,9 @@ export default function PlayerController({sendUpdate, rigidBodyRef: sharedBodyRe
                 // Dynamic liftoff even if we fell off a ledge mid-launch
                 const triggerTime = Math.max(0.05, (config.launchFrames - 6) / 30);
                 if (!physicsJumpTriggered.current && jumpTimer.current <= triggerTime) {
-                    rigidBodyRef.current.setLinvel({x: currentVelocity.x, y: 30, z: currentVelocity.z}, true);
+                    const safeCurVX = Number.isFinite(currentVelocity.x) ? currentVelocity.x : 0;
+                    const safeCurVZ = Number.isFinite(currentVelocity.z) ? currentVelocity.z : 0;
+                    rigidBodyRef.current.setLinvel({x: safeCurVX, y: 30, z: safeCurVZ}, true);
                     physicsJumpTriggered.current = true;
                 }
 
@@ -1302,10 +1349,16 @@ export default function PlayerController({sendUpdate, rigidBodyRef: sharedBodyRe
             finalX = dashDir.current.x * dashVelocity;
             finalZ = dashDir.current.z * dashVelocity;
         } else {
-            finalX = direction.x + externalForce.current.x;
-            finalZ = direction.z + externalForce.current.z;
+            // moveX/moveZ are already world-space velocities from computeVelocity
+            finalX = moveX + externalForce.current.x;
+            finalZ = moveZ + externalForce.current.z;
         }
         const finalY = rigidBodyRef.current.linvel().y;
+
+        // Sanitize velocity components to prevent NaN from reaching Rapier (causes "unreachable" WASM error)
+        const safeX = Number.isFinite(finalX) ? finalX : 0;
+        const safeY = Number.isFinite(finalY) ? finalY : 0;
+        const safeZ = Number.isFinite(finalZ) ? finalZ : 0;
 
         // Gate velocity application at 30Hz to match server simulation rate.
         // Applying setLinvel every frame (~60fps) causes divergence from server's 30Hz steps.
@@ -1313,7 +1366,7 @@ export default function PlayerController({sendUpdate, rigidBodyRef: sharedBodyRe
         physicsAccumulator.current = (physicsAccumulator.current || 0) + delta;
         if (physicsAccumulator.current >= 0.0333) {
             physicsAccumulator.current -= 0.0333;
-            rigidBodyRef.current.setLinvel({x: finalX, y: finalY, z: finalZ}, true);
+            rigidBodyRef.current.setLinvel({x: safeX, y: safeY, z: safeZ}, true);
         }
 
         // Decay the external force quickly
@@ -1356,7 +1409,7 @@ export default function PlayerController({sendUpdate, rigidBodyRef: sharedBodyRe
                     targetRotationY.current = rotationY.current + Math.PI;
                 } else {
                     currentMoveDir = "for";
-                    targetRotationY.current = Math.atan2(direction.x, direction.z);
+                    targetRotationY.current = Math.atan2(moveX, moveZ);
                 }
             }
 
@@ -1958,7 +2011,7 @@ export default function PlayerController({sendUpdate, rigidBodyRef: sharedBodyRe
         </mesh> */}
                 </CapsuleCollider>
 
-                <group ref={playerGroupRef} name="localPlayer" position={[0, isSliding ? -2.8 : -2.5, 0]}>
+                <group ref={playerGroupRef} name="localPlayer" position={[0, -2.5, 0]}>
                     {isDashingVisual ? (
                         <PlayerModel
                             isMoving={true}

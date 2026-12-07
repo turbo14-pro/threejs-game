@@ -1,7 +1,8 @@
-import React, { memo } from 'react';
-import { useShallow } from 'zustand/react/shallow';
-import { useGameStore } from '../../store/useGameStore';
-import BotPlayer from './BotPlayer.jsx';
+import React, { memo, useEffect } from 'react'
+import { useShallow } from 'zustand/react/shallow'
+import { useGameStore } from '../../store/useGameStore'
+import BotRenderer from './BotRenderer'
+import { debugLog } from '../../utils/debugLog.js'
 
 /**
  * BOT PLAYERS MANAGER
@@ -9,25 +10,19 @@ import BotPlayer from './BotPlayer.jsx';
  * removed), never on per-frame movement or score updates.
  */
 export default function BotPlayers() {
-  const botIds = useGameStore(useShallow(state => state.bots.map(b => b.id)));
+  const botSnapshots = useGameStore(useShallow(state => state.botSnapshots ?? {}))
+
+  // --- TEMP BOT LOCATION DIAGNOSTIC ---
+  useEffect(() => {
+    debugLog("bot", "[BOTPLAYERS PATH] botSnapshots entries=%d (server bots render via RemotePlayers)", Object.keys(botSnapshots ?? {}).length)
+  }, [botSnapshots])
+  // --- END TEMP BOT LOCATION DIAGNOSTIC ---
 
   return (
     <>
-      {botIds.map((id, index) => (
-        <BotDataWrapper key={id} id={id} spawnIndex={index} />
+      {Array.from(Object.values(botSnapshots ?? {})).map((snap, index) => (
+        <BotRenderer key={snap?.id} interpolationFactor={0.15} />
       ))}
     </>
-  );
+  )
 }
-
-/**
- * Pulls the roster entry for ONE bot so its difficulty/skin can change without
- * reconciling the whole list.
- */
-const BotDataWrapper = memo(({ id, spawnIndex }) => {
-  const bot = useGameStore(useShallow(state => state.bots.find(b => b.id === id)));
-
-  if (!bot) return null;
-
-  return <BotPlayer bot={{ ...bot, spawnIndex }} />;
-});

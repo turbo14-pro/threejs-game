@@ -64,8 +64,8 @@ function SkinPodium({character, position, padOffset}) {
     return (
         <group position={position}>
             {/* Podium Plate */}
-            <mesh position={[0, 0.5, 0]} receiveShadow>
-                <cylinderGeometry args={[2.5, 2.7, 1, 32]} />
+            <mesh position={[0, 0, 0]} receiveShadow>
+                <cylinderGeometry args={[2.5, 2.7, 2.5, 32]} />
                 <meshStandardMaterial color="#e0e0e0" metalness={0.9} roughness={0.05} envMapIntensity={2} />
             </mesh>
 
@@ -360,10 +360,14 @@ export default function Arena() {
                     </mesh>
                 </group>
             </RigidBody>
-
             {/* 2. Platform 1 (Spawning Area) */}
             {/* podium riser */}
-            <group position={[0, 101.5, 10]} rotation={[0, 0, 0]}>
+            <group position={[0, 101.5, 43]} rotation={[0, 0, 0]}>
+                {/* SKIN PODIUMS (These are the "Blue walk on buttons" that switch skin) */}
+                <SkinPodium character="Avo" position={[-8, 0.5, 0]} padOffset={[0, -1, -5]} />
+                <SkinPodium character="Egg" position={[8, 0.5, 0]} padOffset={[0, -1, -6]} />
+                <SkinPodium character="HDog" position={[14, 0.5, 0]} padOffset={[0, -1, -6]} />
+
                 <TextDrei
                     position={[0, 0.2, -0.51]}
                     rotation={[0, Math.PI * 1, 0]}
@@ -377,21 +381,21 @@ export default function Arena() {
                     outlineColor="#9900ff">
                     Choose a skin
                 </TextDrei>
-                <RigidBody type="fixed" position={[0, 0, 0]} colliders="cuboid">
+                <RigidBody type="fixed" position={[0, 0.7, 0]} colliders="cuboid">
                     <mesh receiveShadow>
                         <extrudeGeometry
                             args={[
                                 new THREE.Shape()
-                                .moveTo(-34.49, -1)
-                                .lineTo(34.49, -1)
-                                .lineTo(34.49, 0.5)
-                                .lineTo(-34.49, 0.5)
+                                .moveTo(-23, -1)
+                                .lineTo(23, -1)
+                                .lineTo(23, 0.5)
+                                .lineTo(-23, 0.5)
                                 .closePath(),
                                 {
-                                    depth: 4.49,
+                                    depth: 5,
                                     bevelEnabled: true,
                                     bevelThickness: 0.5,
-                                    bevelSize: 0.5,
+                                    bevelSize: 0.2,
                                     bevelSegments: 12,
                                 },
                             ]}
@@ -402,8 +406,8 @@ export default function Arena() {
             </group>
             {/* 2. Platform 1 floor (Spawning Area) */}
             <RigidBody type="fixed" position={[0, 101, 0]} colliders="cuboid">
-                <mesh receiveShadow position={[0, 0, 0]} rotation={[-Math.PI / 2, 0, 0]}>
-                    <planeGeometry args={[49.5, 99]} />
+                <mesh receiveShadow position={[0, 0, 0]} rotation={[0, 0, 0]}>
+                    <boxGeometry args={[49, 0, 99]} />
                     <meshStandardMaterial
                         map={darkWoodTexture}
                         bumpMap={darkWoodTexture}
@@ -412,7 +416,79 @@ export default function Arena() {
                     />
                 </mesh>
             </RigidBody>
-            {/* pendant-light */}
+            {/* pendant */}
+            {/* pendant light source */}
+            <group position={[0, 95, 0]}>
+                <mesh position={[15, 0, 35]} rotation={[Math.PI / 2, 0, 0]}>
+                    <planeGeometry args={[20, 20]} />
+                    <meshStandardMaterial
+                        color="#ffffff"
+                        emissive="#ffd16f"
+                        emissiveIntensity={4}
+                        toneMapped={false}
+                        transparent
+                        opacity={1}
+                    />
+                </mesh>
+                <mesh position={[-15, 0, 35]} rotation={[Math.PI / 2, 0, 0]}>
+                    <planeGeometry args={[20, 20]} />
+                    <meshStandardMaterial
+                        color="#ffffff"
+                        emissive="#ffd16f"
+                        emissiveIntensity={4}
+                        toneMapped={false}
+                        transparent
+                        opacity={1}
+                    />
+                </mesh>
+
+                <mesh position={[15, 0, 0]} rotation={[Math.PI / 2, 0, 0]}>
+                    <planeGeometry args={[20, 20]} />
+                    <meshStandardMaterial
+                        color="#ffffff"
+                        emissive="#ffd16f"
+                        emissiveIntensity={4}
+                        toneMapped={false}
+                        transparent
+                        opacity={1}
+                    />
+                </mesh>
+                <mesh position={[-15, 0, 0]} rotation={[Math.PI / 2, 0, 0]}>
+                    <planeGeometry args={[20, 20]} />
+                    <meshStandardMaterial
+                        color="#ffffff"
+                        emissive="#ffd16f"
+                        emissiveIntensity={4}
+                        toneMapped={false}
+                        transparent
+                        opacity={1}
+                    />
+                </mesh>
+
+                <mesh position={[15, 0, -35]} rotation={[Math.PI / 2, 0, 0]}>
+                    <planeGeometry args={[20, 20]} />
+                    <meshStandardMaterial
+                        color="#ffffff"
+                        emissive="#ffd16f"
+                        emissiveIntensity={4}
+                        toneMapped={false}
+                        transparent
+                        opacity={1}
+                    />
+                </mesh>
+                <mesh position={[-15, 0, -35]} rotation={[Math.PI / 2, 0, 0]}>
+                    <planeGeometry args={[20, 20]} />
+                    <meshStandardMaterial
+                        color="#ffffff"
+                        emissive="#ffd16f"
+                        emissiveIntensity={4}
+                        toneMapped={false}
+                        transparent
+                        opacity={1}
+                    />
+                </mesh>
+            </group>
+            {/* pendant light shade */}
             <group position={[0, 100, 0]} rotation={[0, 0, 0]}>
                 <RigidBody
                     type="fixed"
@@ -429,7 +505,7 @@ export default function Arena() {
                                 .lineTo(-23.5, 4)
                                 .closePath(),
                                 {
-                                    depth: 0.25,
+                                    depth: 1,
                                     bevelEnabled: false,
                                 },
                             ]}
@@ -452,7 +528,7 @@ export default function Arena() {
                                 .lineTo(-23.5, 4)
                                 .closePath(),
                                 {
-                                    depth: 0.25,
+                                    depth: 1,
                                     bevelEnabled: false,
                                 },
                             ]}
@@ -477,7 +553,7 @@ export default function Arena() {
                                     .lineTo(-48.5, 4)
                                     .closePath(),
                                     {
-                                        depth: 0.25,
+                                        depth: 1,
                                         bevelEnabled: false,
                                     },
                                 ]}
@@ -500,7 +576,7 @@ export default function Arena() {
                                     .lineTo(-48.5, 4)
                                     .closePath(),
                                     {
-                                        depth: 0.25,
+                                        depth: 1,
                                         bevelEnabled: false,
                                     },
                                 ]}
@@ -510,46 +586,44 @@ export default function Arena() {
                     </RigidBody>
                 </group>
             </group>
-            <mesh position={[0, 98.99, 0]} receiveShadow rotation={[Math.PI / 2, 0, 0]}>
-                <planeGeometry args={[70, 30]} />
-                <meshStandardMaterial color="#eeeeee" roughness={1.0} metalness={0} />
-            </mesh>
-            <group position={[0, 100, 0]}>
-                <mesh position={[0, 0, 15]} receiveShadow>
-                    <planeGeometry args={[70, 2]} />
-                    <meshStandardMaterial map={darkWoodTexture} roughness={0.4} />
-                </mesh>
-                <mesh position={[0, 0, -15]} receiveShadow rotation={[0, Math.PI, 0]}>
-                    <planeGeometry args={[70, 2]} />
-                    <meshStandardMaterial map={darkWoodTexture} roughness={0.4} />
-                </mesh>
-                <mesh position={[-35, 0, 0]} receiveShadow rotation={[0, Math.PI / 2, 0]}>
-                    <planeGeometry args={[30, 2]} />
-                    <meshStandardMaterial map={darkWoodTexture} roughness={0.4} />
-                </mesh>
-                <mesh position={[35, 0, 0]} receiveShadow rotation={[0, -Math.PI / 2, 0]}>
-                    <planeGeometry args={[30, 2]} />
-                    <meshStandardMaterial map={darkWoodTexture} roughness={0.4} />
-                </mesh>
+            {/* pendant light cables */}
+            <group position={[0, 201, 0]}>
+                <RigidBody type="fixed" position={[-24, 0, -49]} rotation={[0, 0, 0]} colliders="cuboid">
+                    <mesh>
+                        <boxGeometry args={[1, 200, 1]} />
+                        <meshStandardMaterial color="#dce5eb" metalness={0.9} roughness={0.01} envMapIntensity={2} />
+                    </mesh>
+                </RigidBody>
+                <RigidBody type="fixed" position={[24, 0, -49]} rotation={[0, 0, 0]} colliders="cuboid">
+                    <mesh>
+                        <boxGeometry args={[1, 200, 1]} />
+                        <meshStandardMaterial color="#dce5eb" metalness={0.9} roughness={0.01} envMapIntensity={2} />
+                    </mesh>
+                </RigidBody>
+                <RigidBody type="fixed" position={[-24, 0, 49]} rotation={[0, 0, 0]} colliders="cuboid">
+                    <mesh>
+                        <boxGeometry args={[1, 200, 1]} />
+                        <meshStandardMaterial color="#dce5eb" metalness={0.9} roughness={0.01} envMapIntensity={2} />
+                    </mesh>
+                </RigidBody>
+                <RigidBody type="fixed" position={[24, 0, 49]} rotation={[0, 0, 0]} colliders="cuboid">
+                    <mesh>
+                        <boxGeometry args={[1, 200, 1]} />
+                        <meshStandardMaterial color="#dce5eb" metalness={0.9} roughness={0.01} envMapIntensity={2} />
+                    </mesh>
+                </RigidBody>
             </group>
-
             {/* Carpet Runner */}
-            <mesh position={[0, 101.06, -20]} receiveShadow>
+            <mesh position={[0, 101.06, 0]} receiveShadow>
                 <boxGeometry args={[4, 0.12, 70]} />
                 <meshStandardMaterial color="#880000" roughness={0.8} />
             </mesh>
-
             <ArenaLightRays />
-
-            {/* SKIN PODIUMS (These are the "Blue walk on buttons" that switch skin) */}
-            <SkinPodium character="Avo" position={[-10, 102, 12.5]} padOffset={[0, -1, -5]} />
-            <SkinPodium character="Egg" position={[10, 102, 12.5]} padOffset={[0, -1, -6]} />
-
             {/* START BUTTON (Central on Platform 1) — direct distance-based trigger */}
             {matchPhase !== "BATTLE" && (
-                <group position={[0, 101, 8]}>
+                <group position={[0, 101.5, 8]}>
                     <TextDrei
-                        position={[0, 5, -70]}
+                        position={[0, 5, -58]}
                         rotation={[0, Math.PI * 180, 0]}
                         fontSize={2.5}
                         color="#9900ff"
@@ -561,7 +635,7 @@ export default function Arena() {
                         outlineColor="#9900ff">
                         JOIN BATTLE
                     </TextDrei>
-                    <mesh position={[0, 0, -63]}>
+                    <mesh position={[0, 0, -50]}>
                         <boxGeometry args={[6, 0.3, 6]} />
                         <meshStandardMaterial
                             color="#9900ff"
@@ -574,7 +648,6 @@ export default function Arena() {
                     </mesh>
                 </group>
             )}
-
             {/* 5. Cereal Box Obstacles (Individual Meshes with Custom Shader) */}
             {cerealBoxes.map((box) => (
                 <CerealBoxMesh
@@ -587,7 +660,6 @@ export default function Arena() {
                     color={box.color}
                 />
             ))}
-
             {/* TinCan Obstacles (visual + physics combined) */}
             {tinCans.map((can) => (
                 <TinCanPhysics
@@ -597,12 +669,10 @@ export default function Arena() {
                     color={can.color}
                 />
             ))}
-
             {/* 6. Cereal Box Physics */}
             {cerealBoxes.map((box) => (
                 <CerealBoxPhysics key={box.id} position={box.position} rotation={box.rotation} boxSize={box.size} />
             ))}
-
             {/* 7. Power-Up Coins */}
             <PowerUpManager />
         </>

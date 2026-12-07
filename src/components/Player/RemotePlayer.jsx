@@ -3,6 +3,7 @@ import {useFrame} from "@react-three/fiber";
 import * as THREE from "three";
 import {RigidBody, CapsuleCollider} from "@react-three/rapier";
 import PlayerModel from "./PlayerModel.jsx";
+import {debugLog} from "../../utils/debugLog.js";
 
 /**
  * THE REMOTE PLAYER
@@ -17,6 +18,7 @@ export default function RemotePlayer({data}) {
     const targetQuat = useMemo(() => new THREE.Quaternion(), []);
     const lastVel = useMemo(() => new THREE.Vector3(), []);
     const lastPacketTime = useRef(0);
+    const lastBotLocLogRef = useRef(0); // TEMP BOT LOCATION DIAGNOSTIC
 
     // 1. UPDATE BUFFER: When new data arrives, add it to the list.
     // Drop corrupt snapshots — a single NaN pos poisons lerpVectors, then
@@ -31,6 +33,24 @@ export default function RemotePlayer({data}) {
         if (!Number.isFinite(px) || !Number.isFinite(py) || !Number.isFinite(pz)) return;
         if (!Number.isFinite(rot)) return;
         if (Math.abs(px) > 10000 || Math.abs(py) > 10000 || Math.abs(pz) > 10000) return;
+
+        // --- TEMP BOT LOCATION DIAGNOSTIC ---
+        if (String(data.id).startsWith("bot-")) {
+            const now = Date.now();
+            if (now - lastBotLocLogRef.current > 1000) {
+                lastBotLocLogRef.current = now;
+                debugLog(
+                    "bot",
+                    "[BOT RENDER] id=%s pos=(%s, %s, %s) groundY=%s",
+                    data.id,
+                    px.toFixed(2),
+                    py.toFixed(2),
+                    pz.toFixed(2),
+                    data.groundY
+                );
+            }
+        }
+        // --- END TEMP BOT LOCATION DIAGNOSTIC ---
 
         //console.log(`[REMOTEPLAYER BUFFER] player=${data.id} posY=${py.toFixed(2)} bufferLen=${buffer.current.length}`);
 

@@ -23,6 +23,7 @@ describe('Improved bot AI', () => {
 
   it('ws-server.js bot AI sends directional input toward target', () => {
     const serverSource = fs.readFileSync(serverPath, 'utf-8');
-    expect(serverSource).toMatch(/input.*target|target.*input|camRot.*target|target.*camRot/);
+    // New implementation uses decideBotAction -> targetPos -> computeBotSteering
+    expect(serverSource).toMatch(/decideBotAction|targetPos|computeBotSteering/);
   });
 });

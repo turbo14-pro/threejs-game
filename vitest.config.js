@@ -8,6 +8,7 @@ export default defineConfig({
     test: {
         environment: 'happy-dom',
         globals: true,
-        exclude: ['**/node_modules/**', '**/dist/**', '**/tests/**'],
+        // Note: tests are in src/tests/ and tests/ directories; adjust exclude as needed
+        exclude: ['**/node_modules/**', '**/dist/**', '**/tests/*.spec.js'],
     },
 });

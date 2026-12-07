@@ -2,9 +2,7 @@ import {useEffect, useRef, useState} from "react";
 import {useFrame} from "@react-three/fiber";
 import {RigidBody} from "@react-three/rapier";
 import * as THREE from "three";
-import {useGameStore} from "../../../store/useGameStore";
-import {soundManager} from "../../../utils/SoundManager";
-import {getBotPositions, deliverPowerUp} from "../../Player/botRegistry.js";
+import {POWERUP_COLLECT_DISTANCE} from "../../../config/playerConfig.js";
 
 const _playerPos = new THREE.Vector3();
 export const setLocalPlayerWorldPos = (v) => _playerPos.copy(v);
@@ -45,7 +43,7 @@ const RARITY_CONFIG = {
     diamond: {color: "#CBF4FF", scale: 1.3, metalness: 1.0, roughness: 0.01},
 };
 
-const COLLECT_DISTANCE = 2.5;
+const COLLECT_DISTANCE = POWERUP_COLLECT_DISTANCE;
 const COIN_COLLISION_GROUPS = 0x00000002;
 const ICON_SIZE = 512;
 const ROTATION_DEG = -90;
@@ -145,6 +143,9 @@ export function PowerUpCoin({spawnPosition = [0, 50, 0], category = "speed", rar
     const icon = iconData[category] ?? iconData.speed;
     const coinIdRef = useRef(0);
     if (coinIdRef.current === 0) coinIdRef.current = ++_powerUpIdCounter;
+    // Throttles collection requests so a rejected attempt (server still sees a
+    // slightly stale position) can be retried without spamming the socket.
+    const lastCollectRequestRef = useRef(-Infinity);
 
     // Publish this token's ground-plane position so CPU bots can seek it;
     // remove it on unmount so stale entries never linger.
@@ -159,7 +160,6 @@ export function PowerUpCoin({spawnPosition = [0, 50, 0], category = "speed", rar
     }, [spawnPosition]);
 
     useFrame((state, delta) => {
-        if (phase === "collected") return;
         if (!rigidRef.current) return;
 
         if (phase === "dropping") {
@@ -173,11 +173,7 @@ export function PowerUpCoin({spawnPosition = [0, 50, 0], category = "speed", rar
             rigidRef.current.setTranslation({x: spawnPosition[0], y, z: spawnPosition[2]}, true);
         }
 
-        // Pickup must read the SAME y the token is actually drawn at. During the drop the
-        // mesh slides from spawnPosition[1] down to targetY, but rigidRef.translation()
-        // still reports the spawn y — so comparing that against _playerPos can register a
-        // hit mid-air (or miss at the visible hover height). Track the drawn y explicitly
-        // and only allow pickup once the token is hovering.
+        // Only allow pickup once the token has finished dropping and is hovering.
         if (phase === "hovering") {
             if (wobbleRef.current) {
                 const t = state.clock.elapsedTime * 2.0 + floatPhase.current;
@@ -192,52 +188,18 @@ export function PowerUpCoin({spawnPosition = [0, 50, 0], category = "speed", rar
             const coinPos = rigidRef.current.translation();
             const dx = coinPos.x - _playerPos.x;
             const dz = coinPos.z - _playerPos.z;
-            // The body is fixed at spawnPosition[1] (y=50); the visible token only reaches
-            // targetY via the drop tween + the child wobble. Compare against the ACTUAL
-            // drawn y so pickup matches what the player sees (and can't trigger mid-drop).
-            const drawnY =
-                spawnPosition[1] + (targetY - spawnPosition[1]) * (dropProgress.current * dropProgress.current);
-            const dy = drawnY - _playerPos.y;
-            if (dx * dx + dy * dy + dz * dz < COLLECT_DISTANCE * COLLECT_DISTANCE) {
-                useGameStore.getState().collectPowerUp(category, rarity);
-                unregisterPowerUp(coinIdRef.current);
-                setPhase("collected");
+            // Ask the server to collect (throttled). The server validates reach
+            // on the ground plane only and removes the coin for everyone via
+            // `powerUpCollected`; if it rejects, the coin stays and we may retry
+            // after the throttle.
+            const withinReach = dx * dx + dz * dz < COLLECT_DISTANCE * COLLECT_DISTANCE;
+            const throttleElapsed = state.clock.elapsedTime - lastCollectRequestRef.current >= 0.5;
+            if (withinReach && throttleElapsed) {
+                lastCollectRequestRef.current = state.clock.elapsedTime;
                 onCollected?.();
-                // Play as a GLOBAL one-shot: the coin's rigid body is `type="fixed"` at
-                // spawnPosition (y=50) and the THREE object3D does not track the
-                // physics `setTranslation` tween, so a positional panner would sit
-                // ~48m from the listener and be attenuated to silence. A pickup
-                // chime has no meaningful spatial source anyway.
-                if (soundManager && soundManager.listener) soundManager.playGlobal("powerup", 1.0, false);
-                return;
-            }
-
-            // CPU bots collect tokens too — hand it to the nearest living bot in range.
-            const nearBots = getBotPositions(null, coinPos.x, drawnY, coinPos.z, COLLECT_DISTANCE);
-            if (nearBots.length > 0) {
-                let best = null;
-                let bestDist = Infinity;
-                for (const b of nearBots) {
-                    const bx = b.x - coinPos.x;
-                    const by = b.y - drawnY;
-                    const bz = b.z - coinPos.z;
-                    const d = bx * bx + by * by + bz * bz;
-                    if (d < bestDist) {
-                        bestDist = d;
-                        best = b;
-                    }
-                }
-                if (best) {
-                    deliverPowerUp(best.id, category, rarity);
-                    unregisterPowerUp(coinIdRef.current);
-                    setPhase("collected");
-                    onCollected?.();
-                }
             }
         }
     });
-
-    if (phase === "collected") return null;
 
     return (
         <RigidBody ref={rigidRef} type="fixed" position={spawnPosition} collisionGroups={COIN_COLLISION_GROUPS}>

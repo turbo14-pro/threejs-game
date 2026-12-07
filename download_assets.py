@@ -17,6 +17,7 @@ ASSETS = [
     ("models/cerealbox.glb", "public/models/cerealbox.glb"),
     ("skins/skin_avo.glb", "public/skins/skin_avo.glb"),
     ("skins/skin_egg.glb", "public/skins/skin_egg.glb"),
+    ("skins/skin_hdog.glb", "public/skins/skin_hdog.glb"),
     ("skins/actions/melee.doublejump.glb", "public/skins/actions/melee.doublejump.glb"),
     ("skins/actions/melee.doublejumpback.glb", "public/skins/actions/melee.doublejumpback.glb"),
     ("skins/actions/melee.idle.glb", "public/skins/actions/melee.idle.glb"),

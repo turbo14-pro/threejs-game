@@ -58,6 +58,11 @@ export const POWERUP_DURATIONS = {
     diamond: 70, // 3 min
 };
 
+// Horizontal (x/z) pickup radius shared by client and server so both sides agree
+// on when a power-up is within reach. Vertical separation is ignored: power-ups
+// spawn high (y=50) and only their ground-plane position is authoritative.
+export const POWERUP_COLLECT_DISTANCE = 3.5;
+
 // ===========================================================================
 // POWER-UP EFFECTS — Multiplier table: category → rarity → { effectName: value }
 // Each category can have multiple named multipliers.

@@ -737,14 +737,14 @@ describe('BotAI — slide pacing (bots slide less often)', () => {
     const brain = new BotBrain({ difficulty: BOT_DIFFICULTY.normal });
     brain.personality = { ...brain.personality, slideChance: 1 };
 
-    // Advance past the reaction window and commit a lunge while in band.
-    for (let i = 0; i < 40; i++) brain.update(0.05, { bot, target: inBand });
+    // Advance past the reaction window (~0.4s = 8 frames) and commit a lunge while in band.
+    for (let i = 0; i < 12; i++) brain.update(0.05, { bot, target: inBand });
     expect(brain.update(0.05, { bot, target: inBand }).slide).toBe(true);
 
     // Leave the band → the latch releases (no slide intent).
     expect(brain.update(0.05, { bot, target: outOfBand }).slide).toBe(false);
 
-    // Re-enter the band immediately → still cooling down, so no slide yet.
+    // Re-enter the band immediately → still cooling down (1s cooldown), so no slide yet.
     expect(brain.update(0.05, { bot, target: inBand }).slide).toBe(false);
   });
 });

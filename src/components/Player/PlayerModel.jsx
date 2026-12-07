@@ -67,6 +67,7 @@ const PlayerModel = ({
     const selectedSkin = skinOverride || (skinOverride === undefined ? localSkin : "egg");
 
     const isAvo = selectedSkin === "avo";
+    const isHdog = selectedSkin === "hdog";
 
     const activeConfig = useMemo(() => {
         return (
@@ -88,6 +89,7 @@ const PlayerModel = ({
 
     const {scene: avoScene} = useGLTF("skins/skin_avo.glb");
     const {scene: eggScene} = useGLTF("skins/skin_egg.glb");
+    const {scene: hdogScene} = useGLTF("skins/skin_hdog.glb");
 
     const {animations: idleClips} = useGLTF(`skins/actions/${activeConfig.idle}`);
     const {animations: walkForClips} = useGLTF(`skins/actions/${activeConfig.walk_for}`);
@@ -109,7 +111,7 @@ const PlayerModel = ({
     const {animations: jumpFileClips} = useGLTF(`skins/actions/${activeConfig.jump.file}`);
     const {animations: runJumpFileClips} = useGLTF(`skins/actions/${activeConfig.run_jump.file}`);
 
-    const sourceScene = isAvo ? avoScene : eggScene;
+    const sourceScene = isAvo ? avoScene : isHdog ? hdogScene : eggScene;
     const scale = 2.0;
 
     const actionsRef = React.useRef({});
@@ -462,11 +464,12 @@ function ContactShadow({characterRef, isLocalPlayer = true}) {
             }
             // Lerp Y to hit point, but clamp to reasonable range
             let targetY = lastHitPointRef.current.y + 0.05;
-            // Clamp targetY to be between 0.05 and character's world Y + small offset
-            targetY = Math.max(0.05, Math.min(targetY, worldPos.y + 5));
+            // Clamp targetY to be between 0.05 and a fixed height above ground
+            targetY = Math.max(0.01, Math.min(targetY, 0.5));
             shadowRef.current.position.y += (targetY - shadowRef.current.position.y) * 0.3;
-            // Additional clamp to prevent shadow from going too far below character
-            shadowRef.current.position.y = Math.max(0.05, Math.min(shadowRef.current.position.y, worldPos.y + 1));
+            // Keep shadow close to ground (fixed height), not following character Y position
+            // Removed worldPos.y + 1 clamp that caused shadow to follow character when jumping/falling
+            shadowRef.current.position.y = Math.max(0.01, Math.min(shadowRef.current.position.y, 0.5));
         } else {
             // Simple ground projection
             shadowRef.current.position.y = 0.05;
@@ -487,6 +490,7 @@ export {ContactShadow};
 
 useGLTF.preload("skins/skin_avo.glb");
 useGLTF.preload("skins/skin_egg.glb");
+useGLTF.preload("skins/skin_hdog.glb");
 useGLTF.preload(`skins/actions/melee.idle.glb`);
 useGLTF.preload(`skins/actions/melee.walk.for.glb`);
 useGLTF.preload(`skins/actions/melee.walk.bac.glb`);

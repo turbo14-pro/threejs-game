@@ -1,0 +1,5 @@
+ [WS SERVER] 20 obstacles created and sent to worker
+ [WS SERVER] Bot created: bot-0
+ [WS SERVER] Bot created: bot-1
+ [WS SERVER] Bot created: bot-2
+[WS Server] WebSocket Binary Auth Server is listening on port 9208

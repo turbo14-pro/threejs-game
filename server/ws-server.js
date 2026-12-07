@@ -14,6 +14,16 @@ import {encode, decode} from "msgpackr";
 import * as THREE from "three";
 import {PLAYER_BASELINE} from "../src/utils/baseGame.js";
 import {debugLog} from "../src/utils/debugLog.js";
+import {computeBotSteering} from "./botSteering.js";
+import {BOT_NAME_POOL, pickRandomBotNames} from "../src/components/Player/botRoster.js";
+import {createBotMind, decideBotAction} from "./botBrain.js";
+import {
+    startSpawnLoop,
+    handleCollection,
+    getActivePowerUps,
+    isWithinCollectionDistance,
+} from "./powerUpManager.js";
+import {resolvePowerUpExpiresAt} from "./powerUpEffects.js";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -25,8 +35,34 @@ const worker = new Worker(path.join(__dirname, "physics-worker.mjs"), {
 
 // --- WEBSOCKET SERVER ---
 const wss = new WebSocketServer({port: 9208});
+
+// Fail fast and loud when the port is taken. Without this, a stale server keeps
+// holding 9208 and the browser stays connected to old code (frozen bots) while
+// this process dies with a cryptic unhandled EADDRINUSE.
+wss.on("error", (err) => {
+    if (err.code === "EADDRINUSE") {
+        console.error(
+            "[WS Server] FATAL: port 9208 is already in use — another server (likely stale) is running. " +
+                "Stop it before starting a new one, or your browser may be stuck on the old server."
+        );
+    } else {
+        console.error("[WS Server] FATAL: WebSocket server error:", err.message);
+    }
+    process.exit(1);
+});
+
 const clients = new Map(); // ws -> { id, playerId, lastSeen, sequenceTracker, skin }
 let nextClientId = 0;
+
+// Encode once and fan out to every open socket.
+function broadcastToClients(payload) {
+    const encoded = encode(payload);
+    for (const ws of wss.clients) {
+        if (ws.readyState === WebSocket.OPEN) {
+            ws.send(encoded, {binary: true});
+        }
+    }
+}
 
 // Entity culling: interest radius (units) — only send players within this distance
 const INTEREST_RADIUS = 200;
@@ -38,11 +74,96 @@ const viewerState = new Map(); // ws -> { lastHash, lastPlayers, lastYByPlayer }
 const viewerLastY = new Map(); // ws -> Map<playerId, lastY>
 
 // Track player positions for bot AI (updated from snapshots)
-const playerPositions = new Map(); // playerId -> { x, y, z }
+const playerPositions = new Map(); // playerId -> { x, y, z, vx, vz, sliding }
 
-function hashState(players) {
+// Timestamp (ms) until which a player counts as sliding, for near-miss detection.
+const playerSlideUntil = new Map(); // playerId -> ms timestamp
+
+// --- BOT STATE ---
+// Declared before the worker message handler so `botFell` can access them.
+const bots = new Map();
+const BOT_COUNT = 3;
+// Cosine of the half-angle of the bot's power-up view cone (~60° either side).
+const BOT_POWERUP_CONE_COS = 0.5;
+let nextBotIndex = 0;
+
+// Deterministic seed for bot name generation - shared with client via match state
+// This ensures server and client generate identical name sequences
+let botNameSeed = 0;
+
+// Pre-generate bot names deterministically (same as client buildBotRoster)
+function generateBotNames(seed) {
+    // Use a simple deterministic RNG based on seed
+    let state = seed >>> 0;
+    const rng = () => {
+        state = (state + 0x6d2b79f5) | 0;
+        let t = state;
+        t = Math.imul(t ^ (t >>> 15), t | 1);
+        t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+        return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+    
+    const pool = BOT_NAME_POOL;
+    const names = [];
+    const used = new Set();
+    for (let i = 0; i < BOT_COUNT; i++) {
+        let name = pool[Math.floor(rng() * pool.length) % pool.length];
+        for (let retry = 0; retry < 10 && used.has(name); retry++) {
+            name = pool[Math.floor(rng() * pool.length) % pool.length];
+        }
+        used.add(name);
+        names.push(name);
+    }
+    return names;
+}
+
+// World obstacles from the worker snapshot, used by evade/breakLos + waypoints.
+let worldObstacles = [];
+
+// TEMP BOT AI DIAGNOSTIC — mode summary at most once per second.
+let lastBotModeLogAt = 0;
+
+function spawnBot(slot = null) {
+    // If slot not provided, use nextBotIndex (for initial spawn)
+    // If slot provided, reuse that slot (for respawn)
+    const useSlot = slot !== null ? slot : nextBotIndex++;
+    const botId = `bot-${useSlot}`;
+    
+    // Generate names using deterministic seed (matches client buildBotRoster)
+    const botNames = generateBotNames(botNameSeed);
+    const name = botNames[useSlot % botNames.length] || BOT_NAME_POOL[useSlot % BOT_NAME_POOL.length];
+    
+    worker.postMessage({type: "addBot", playerId: botId});
+    bots.set(botId, {
+        id: botId,
+        bodyId: botId,
+        name,
+        mind: createBotMind({name}),
+        lastSeen: Date.now(),
+        skin: "egg",
+        anim: {},
+        camRot: 0,
+        targetId: null,
+        lastDecisionTick: 0,
+        // Reaction inputs fed to the brain.
+        lastHitAt: 0,
+        lastAttackerId: null,
+        lastHitPos: null,
+        lastNearMissAt: 0,
+        nearMissBy: null,
+        lastDist: Infinity,
+        lastDistAt: 0,
+        playerRetreating: false,
+    });
+    debugLog(`[WS SERVER] Bot created: ${botId} (${name})`);
+    return botId;
+}
+
+function hashState(players, activePowerUps = [], selfPowerUp = null) {
     // Simple deterministic hash of player state for change detection
-    // Includes vel and groundY so small Y changes are detected earlier
+    // Includes vel and groundY so small Y changes are detected earlier, plus
+    // the global power-up set and the viewer's own active power-up so those
+    // updates are delivered even when no players are nearby.
     const sorted = [...players].sort((a, b) => (a.id || "").localeCompare(b.id || ""));
     let str = "";
     for (const p of sorted) {
@@ -52,6 +173,7 @@ function hashState(players) {
             p.skin
         }:${JSON.stringify(p.anim)}|`;
     }
+    str += `pu:${JSON.stringify(activePowerUps)}:sp:${JSON.stringify(selfPowerUp)}`;
     let hash = 0;
     for (let i = 0; i < str.length; i++) {
         hash = ((hash << 5) - hash + str.charCodeAt(i)) | 0;
@@ -65,10 +187,22 @@ worker.on("message", (msg) => {
         case "snapshot": {
             const {players: playerList, obstacles, serverTick, tinCans} = msg;
 
+            // Cache obstacles for bot evade/waypoint decisions.
+            if (Array.isArray(obstacles)) worldObstacles = obstacles;
+
             // Track all positions for bot AI
             for (const p of playerList) {
                 if (p.pos && p.pos.length === 3) {
-                    playerPositions.set(p.id, {x: p.pos[0], y: p.pos[1], z: p.pos[2]});
+                    playerPositions.set(p.id, {
+                        x: p.pos[0],
+                        y: p.pos[1],
+                        z: p.pos[2],
+                        vx: p.vel?.[0] ?? 0,
+                        vz: p.vel?.[2] ?? 0,
+                        sliding: !!p.sliding,
+                    });
+                    // A sliding player leaves a short near-miss window open.
+                    if (p.sliding) playerSlideUntil.set(p.id, Date.now() + 350);
                     // Update bot positions from snapshot
                     if (p.id && p.id.startsWith("bot-")) {
                         const bot = bots.get(p.id);
@@ -77,51 +211,81 @@ worker.on("message", (msg) => {
                 }
             }
 
+            const activePowerUps = getActivePowerUps();
+
             for (const [ws, client] of clients) {
-                if (ws.readyState === WebSocket.OPEN) {
-                    const viewer = playerList.find((p) => p.id === client.playerId);
-                    // Filter out the viewer and cull players outside interest radius
-                    const filtered = playerList.filter((p) => {
-                        if (p.id === client.playerId) return false;
-                        if (!viewer) return true; // No viewer position — send all
-                        const dx = p.pos[0] - viewer.pos[0];
-                        const dz = p.pos[2] - viewer.pos[2];
-                        return Math.sqrt(dx * dx + dz * dz) <= INTEREST_RADIUS;
-                    });
+                if (ws.readyState !== WebSocket.OPEN) continue;
 
-                    // Track last Y per viewer per player for culling re-entry interpolation
-                    const lastYMap = viewerLastY.get(ws) || new Map();
-                    const interpolated = filtered.map((p) => {
-                        const lastY = lastYMap.get(p.id);
-                        let y = p.pos[1];
-                        if (lastY !== undefined) {
-                            // Interpolate Y on re-entry instead of snapping
-                            y = lastY + (p.pos[1] - lastY) * 0.25; // 25% lerp per frame
-                        }
-                        lastYMap.set(p.id, y);
-                        return {...p, pos: [p.pos[0], y, p.pos[2]]};
-                    });
-                    viewerLastY.set(ws, lastYMap);
+                const viewer = playerList.find((p) => p.id === client.playerId);
+                const selfPowerUp = viewer?.powerUp ?? null;
 
-                    // Change detection: only send if state hash changed for this viewer
-                    const currentHash = hashState(interpolated);
-                    const prev = viewerState.get(ws);
-                    if (prev && prev.hash === currentHash) continue; // No change — skip
+                // Filter out the viewer and cull players outside interest radius
+                const filtered = playerList.filter((p) => {
+                    if (p.id === client.playerId) return false;
+                    if (!viewer) return true; // No viewer position — send all
+                    const dx = p.pos[0] - viewer.pos[0];
+                    const dz = p.pos[2] - viewer.pos[2];
+                    return Math.sqrt(dx * dx + dz * dz) <= INTEREST_RADIUS;
+                });
 
-                    viewerState.set(ws, {hash: currentHash, players: interpolated});
-
-                    if (interpolated.length > 0) {
-                        const viewerPayload = {
-                            type: "snapshot",
-                            p: interpolated,
-                            o: obstacles,
-                            t: serverTick,
-                            tc: tinCans,
-                        };
-                        ws.send(encode(viewerPayload), {binary: true});
+                // Track last Y per viewer per player for culling re-entry interpolation
+                const lastYMap = viewerLastY.get(ws) || new Map();
+                const interpolated = filtered.map((p) => {
+                    const lastY = lastYMap.get(p.id);
+                    let y = p.pos[1];
+                    if (lastY !== undefined) {
+                        // Interpolate Y on re-entry instead of snapping
+                        y = lastY + (p.pos[1] - lastY) * 0.25; // 25% lerp per frame
                     }
+                    lastYMap.set(p.id, y);
+                    return {...p, pos: [p.pos[0], y, p.pos[2]]};
+                });
+                viewerLastY.set(ws, lastYMap);
+
+                // Change detection covers players, the global power-up set and
+                // the viewer's own power-up — so an empty view still updates.
+                const currentHash = hashState(interpolated, activePowerUps, selfPowerUp);
+                const prev = viewerState.get(ws);
+                if (prev && prev.hash === currentHash) continue; // No change — skip
+
+                viewerState.set(ws, {hash: currentHash, players: interpolated});
+
+                // Send when something is visible OR the viewer is known: power-up
+                // state can change while no other players are in view.
+                if (viewer || interpolated.length > 0) {
+                    const viewerPayload = {
+                        type: "snapshot",
+                        p: interpolated,
+                        o: obstacles,
+                        t: serverTick,
+                        tc: tinCans,
+                        pu: activePowerUps,
+                        selfPowerUp,
+                    };
+                    ws.send(encode(viewerPayload), {binary: true});
                 }
             }
+            break;
+        }
+        case "botFell": {
+            const oldId = msg.playerId;
+            if (!bots.has(oldId)) break;
+            
+            // Extract slot number from bot ID (e.g., "bot-0" -> 0)
+            const slotMatch = oldId.match(/^bot-(\d+)$/);
+            const slot = slotMatch ? parseInt(slotMatch[1], 10) : null;
+            
+            bots.delete(oldId);
+            playerPositions.delete(oldId);
+            for (const map of viewerLastY.values()) map.delete(oldId);
+            for (const [ws] of clients) {
+                if (ws.readyState === WebSocket.OPEN) {
+                    ws.send(encode({type: "removePlayer", id: oldId}), {binary: true});
+                }
+            }
+            // Respawn in the same slot to maintain name consistency
+            spawnBot(slot);
+            debugLog(`[WS SERVER] Bot fell, respawned in slot ${slot}: ${oldId}`);
             break;
         }
         default:
@@ -237,6 +401,56 @@ wss.on("connection", (ws) => {
                     break;
                 }
 
+                case "impact": {
+                    // A sliding player reports a collision. Only bot victims are
+                    // tracked here (no health / power-up authority yet).
+                    const attackerId = client.playerId;
+                    const victimId = msg.victimId;
+                    if (typeof victimId !== "string") break;
+
+                    const bot = bots.get(victimId);
+                    if (!bot) break;
+
+                    bot.lastHitAt = Date.now();
+                    bot.lastAttackerId = attackerId;
+                    bot.lastHitPos = Array.isArray(msg.position) ? msg.position : null;
+                    break;
+                }
+
+                case "collectPowerUp": {
+                    // Authority: the collector is always the socket's player.
+                    // Any client-supplied collectorId is ignored.
+                    const collectorId = client.playerId;
+                    const powerUpId = msg.powerUpId;
+                    if (typeof powerUpId !== "number") break;
+
+                    const powerUp = getActivePowerUps().find((pu) => pu.id === powerUpId);
+                    if (!powerUp) break;
+
+                    const collectorPos = playerPositions.get(collectorId);
+                    if (!collectorPos) break;
+
+                    // Horizontal reach check (power-ups sit at y=50 while dropping).
+                    if (!isWithinCollectionDistance(collectorPos, powerUp.position)) break;
+
+                    const collected = handleCollection(powerUpId, collectorId, broadcastToClients);
+                    if (!collected) break;
+
+                    const expiresAt = resolvePowerUpExpiresAt({
+                        category: collected.category,
+                        rarity: collected.rarity,
+                    });
+                    const powerUpPayload = {
+                        category: collected.category,
+                        rarity: collected.rarity,
+                        expiresAt,
+                    };
+                    // Apply to the worker and confirm to the collecting client.
+                    worker.postMessage({type: "setPowerUp", playerId: collectorId, powerUp: powerUpPayload});
+                    ws.send(encode({type: "setPowerUp", powerUp: powerUpPayload}), {binary: true});
+                    break;
+                }
+
                 case "sendTinCanSetup": {
                     // Server receives signal to spawn TinCans deterministically
                     // with seed 43 (matching Arena.jsx)
@@ -344,6 +558,7 @@ wss.on("connection", (ws) => {
             worker.postMessage({type: "removePlayer", playerId});
             clients.delete(ws);
         }
+        playerSlideUntil.delete(playerId);
         debugLog(`[WS SERVER] Client disconnected: ${playerId}`);
     });
 
@@ -433,173 +648,192 @@ worker.postMessage({
 
 debugLog(`[WS SERVER] ${obstacles.length} obstacles created and sent to worker`);
 
-// --- BOT STATE ---
-const bots = new Map();
-const BOT_COUNT = 3;
-const BOT_UPDATE_INTERVAL = 3;
+// Initialize deterministic bot name seed (shared with client)
+// Use a fixed seed for now; in production could be derived from match ID
+botNameSeed = 0x12345678; // Fixed seed for deterministic bot names
 
 // --- BOT INITIALIZATION ---
-for (let i = 0; i < BOT_COUNT; i++) {
-    const botId = `bot-${i}`;
-    worker.postMessage({
-        type: "addBot",
-        playerId: botId,
-    });
-    bots.set(botId, {
-        id: botId,
-        bodyId: botId,
-        lastSeen: Date.now(),
-        skin: "egg", // Default bot skin to "egg" to match player default
-        anim: {},
-        camRot: 0,
-        targetId: null,
-        lastDecisionTick: 0,
-    });
-    debugLog(`[WS SERVER] Bot created: ${botId}`);
-}
+for (let i = 0; i < BOT_COUNT; i++) spawnBot();
 
-// --- BOT AI LOOP (10Hz) ---
+// --- POWER-UP SPAWN LOOP ---
+startSpawnLoop(broadcastToClients);
+
+// --- BOT AI LOOP (10Hz decision rate) ---
 let botTick = 0;
+// --- TEMP BOT LOCATION DIAGNOSTIC ---
+let lastBotPosLogAt = 0;
+// --- END TEMP BOT LOCATION DIAGNOSTIC ---
 setInterval(() => {
     botTick++;
-    if (botTick % BOT_UPDATE_INTERVAL !== 0) return;
+    const now = Date.now();
 
-    // Table bounds (matches Arena.jsx: 600×600 box at [0,-1,0], surface spans ±290)
-    const TABLE_MIN = -270;
-    const TABLE_MAX = 270;
-    const TABLE_MARGIN = 25;
-
-    // Simple heuristic: bots move toward nearest player
     for (const [botId, bot] of bots) {
-        // Find nearest human player position (exclude bots)
+        // Find nearest human player (exclude bots).
         let nearestPlayer = null;
         let nearestDist = Infinity;
+        let nearestId = null;
 
         for (const [pid, pos] of playerPositions) {
             if (!pid || pid.startsWith("bot-")) continue; // skip bots
             if (!bot.pos) continue;
             const dx = pos.x - bot.pos.x;
             const dz = pos.z - bot.pos.z;
-            const dist = Math.sqrt(dx * dx + dz * dz);
+            const dist = Math.hypot(dx, dz);
             if (dist < nearestDist) {
                 nearestDist = dist;
                 nearestPlayer = pos;
+                nearestId = pid;
             }
         }
 
-        let camRot = bot.camRot || 0;
-        let input = {w: true, a: false, s: false, d: false, jump: false, walk: false, dash: false, slide: false};
+        // Run-away detection: velocity component moving away from the bot.
+        let playerRetreating = false;
+        if (nearestPlayer && bot.pos && nearestDist > 5) {
+            const dx = bot.pos.x - nearestPlayer.x;
+            const dz = bot.pos.z - nearestPlayer.z;
+            const away = (dx * (nearestPlayer.vx || 0) + dz * (nearestPlayer.vz || 0)) / nearestDist;
+            if (away > 3) playerRetreating = true;
+        }
+        // Second signal: distance grew markedly since the last sample.
+        if (
+            nearestPlayer &&
+            Number.isFinite(bot.lastDist) &&
+            now - bot.lastDistAt >= 500 &&
+            nearestDist > bot.lastDist + 1
+        ) {
+            playerRetreating = true;
+        }
+        bot.playerRetreating = playerRetreating;
+        bot.lastDist = nearestDist;
+        bot.lastDistAt = now;
 
-        if (nearestPlayer && bot.pos) {
-            const dx = nearestPlayer.x - bot.pos.x;
-            const dz = nearestPlayer.z - bot.pos.z;
-            const targetRot = Math.atan2(dx, dz);
-            // Smoothly rotate toward target
-            let diff = targetRot - camRot;
-            while (diff > Math.PI) diff -= Math.PI * 2;
-            while (diff < -Math.PI) diff += Math.PI * 2;
-            camRot += diff * 0.1; // 10% turn per tick
+        const playerSliding = nearestId ? now < (playerSlideUntil.get(nearestId) || 0) : false;
+        const hitRecently = now - (bot.lastHitAt || 0) < 1500;
 
-            // --- TABLE EDGE AVOIDANCE: steer away from table edges so bots don't
-            // walk off while chasing a player. Blend with target-seeking.
-            let avoidX = 0;
-            let avoidZ = 0;
-            let avoidStrength = 0;
-            const dLeft = bot.pos.x - TABLE_MIN;
-            if (dLeft < TABLE_MARGIN) {
-                const s = 1 - dLeft / TABLE_MARGIN;
-                avoidX += s;
-                avoidStrength = Math.max(avoidStrength, s);
-            }
-            const dRight = TABLE_MAX - bot.pos.x;
-            if (dRight < TABLE_MARGIN) {
-                const s = 1 - dRight / TABLE_MARGIN;
-                avoidX -= s;
-                avoidStrength = Math.max(avoidStrength, s);
-            }
-            const dFront = bot.pos.z - TABLE_MIN;
-            if (dFront < TABLE_MARGIN) {
-                const s = 1 - dFront / TABLE_MARGIN;
-                avoidZ += s;
-                avoidStrength = Math.max(avoidStrength, s);
-            }
-            const dBack = TABLE_MAX - bot.pos.z;
-            if (dBack < TABLE_MARGIN) {
-                const s = 1 - dBack / TABLE_MARGIN;
-                avoidZ -= s;
-                avoidStrength = Math.max(avoidStrength, s);
-            }
+        // Near miss: the player slid within 4 m without actually hitting the bot.
+        if (nearestPlayer && playerSliding && nearestDist <= 4 && now - (bot.lastHitAt || 0) > 500) {
+            bot.lastNearMissAt = now;
+            bot.nearMissBy = nearestId;
+        }
 
-            // Move forward toward target, blended with edge avoidance
-            const moveX = Math.sin(targetRot) + avoidX * avoidStrength;
-            const moveZ = Math.cos(targetRot) + avoidZ * avoidStrength;
-            const moveLen = Math.hypot(moveX, moveZ);
-            const normX = moveX / moveLen;
-            const normZ = moveZ / moveLen;
+        // Expire a finished power-up before deciding whether to seek another.
+        if (bot.mind.powerUp && now >= bot.mind.powerUp.expiresAt) {
+            bot.mind.powerUp = null;
+        }
 
-            // Recompute rotation toward the blended direction
-            const blendedRot = Math.atan2(normX, normZ);
-            diff = blendedRot - camRot;
-            while (diff > Math.PI) diff -= Math.PI * 2;
-            while (diff < -Math.PI) diff += Math.PI * 2;
-            camRot += diff * 0.1;
-
-            input = {w: true, a: false, s: false, d: false, jump: false, walk: false, dash: false, slide: false};
-            // Jump if close to target
-            if (nearestDist < 15) input.jump = true;
-        } else {
-            // No player visible — still apply edge avoidance so idle bots don't drift off
-            if (bot.pos) {
-                let avoidX = 0;
-                let avoidZ = 0;
-                let avoidStrength = 0;
-                const dLeft = bot.pos.x - TABLE_MIN;
-                if (dLeft < TABLE_MARGIN) {
-                    const s = 1 - dLeft / TABLE_MARGIN;
-                    avoidX += s;
-                    avoidStrength = Math.max(avoidStrength, s);
-                }
-                const dRight = TABLE_MAX - bot.pos.x;
-                if (dRight < TABLE_MARGIN) {
-                    const s = 1 - dRight / TABLE_MARGIN;
-                    avoidX -= s;
-                    avoidStrength = Math.max(avoidStrength, s);
-                }
-                const dFront = bot.pos.z - TABLE_MIN;
-                if (dFront < TABLE_MARGIN) {
-                    const s = 1 - dFront / TABLE_MARGIN;
-                    avoidZ += s;
-                    avoidStrength = Math.max(avoidStrength, s);
-                }
-                const dBack = TABLE_MAX - bot.pos.z;
-                if (dBack < TABLE_MARGIN) {
-                    const s = 1 - dBack / TABLE_MARGIN;
-                    avoidZ -= s;
-                    avoidStrength = Math.max(avoidStrength, s);
-                }
-                if (avoidStrength > 0) {
-                    const len = Math.hypot(avoidX, avoidZ);
-                    const targetRot = Math.atan2(avoidX / len, avoidZ / len);
-                    let diff = targetRot - camRot;
-                    while (diff > Math.PI) diff -= Math.PI * 2;
-                    while (diff < -Math.PI) diff += Math.PI * 2;
-                    camRot += diff * 0.1;
-                }
+        // Power-up targeting: find nearest visible power-up even when the bot
+        // already holds one (the brain decides whether to collect via seed).
+        let powerUpTarget = null;
+        const activePowerUps = getActivePowerUps();
+        let nearestPowerUpDist = Infinity;
+        for (const pu of activePowerUps) {
+            if (!bot.pos) continue;
+            const dx = pu.position[0] - bot.pos.x;
+            const dz = pu.position[2] - bot.pos.z;
+            const dist = Math.hypot(dx, dz);
+            // View cone check: bot forward is (-sin(camRot), -cos(camRot))
+            const forwardX = -Math.sin(bot.camRot || 0);
+            const forwardZ = -Math.cos(bot.camRot || 0);
+            const toPowerUpX = dx / (dist || 1);
+            const toPowerUpZ = dz / (dist || 1);
+            const dot = forwardX * toPowerUpX + forwardZ * toPowerUpZ;
+            if (dot > BOT_POWERUP_CONE_COS && dist < 50 && dist < nearestPowerUpDist) { // 60° cone, 50m range
+                nearestPowerUpDist = dist;
+                powerUpTarget = { x: pu.position[0], y: pu.position[1], z: pu.position[2], id: pu.id };
             }
         }
 
-        bot.camRot = camRot;
+        // --- TEMP BOT LOCATION DIAGNOSTIC ---
+        if (now - lastBotPosLogAt > 1000) {
+            lastBotPosLogAt = now;
+            debugLog(
+                "bot",
+                "[BOT SERVER POS] %s pos=%o nearestDist=%s",
+                botId,
+                bot.pos,
+                Number.isFinite(nearestDist) ? nearestDist.toFixed(1) : "n/a"
+            );
+        }
+        // --- END TEMP BOT LOCATION DIAGNOSTIC ---
+
+        const decision = decideBotAction({
+            mind: bot.mind,
+            botPos: bot.pos,
+            target: nearestPlayer ? {...nearestPlayer, id: nearestId} : null,
+            now,
+            playerRetreating,
+            playerSliding,
+            hitRecently,
+            nearMissRecently: now - (bot.lastNearMissAt || 0) < 1500,
+            obstacles: worldObstacles,
+            powerUpTarget,
+        });
+
+        const targetPos = decision.targetPos || nearestPlayer || null;
+        const steering = computeBotSteering({
+            botPos: bot.pos,
+            targetPos,
+            camRot: bot.camRot || 0,
+            debugLabel: botId,
+        });
+        // Brain decides slide/jump; edge avoidance stays inside computeBotSteering.
+        steering.input.slide = !!decision.wantSlide;
+        steering.input.jump = !!decision.wantJump;
+        bot.camRot = steering.camRot;
+
+        // Handle bot power-up collection — server-authoritative.
+        if (decision.collectPowerUpId && bot.pos) {
+            const powerUpId = decision.collectPowerUpId;
+            const target = getActivePowerUps().find((pu) => pu.id === powerUpId);
+            // Only collect what still exists and is genuinely in reach; never
+            // collect remotely. Invalid attempts are simply retried next tick.
+            if (target && isWithinCollectionDistance(bot.pos, target.position)) {
+                const collected = handleCollection(powerUpId, botId, broadcastToClients);
+                if (collected) {
+                    const expiresAt = resolvePowerUpExpiresAt({
+                        category: collected.category,
+                        rarity: collected.rarity,
+                    });
+                    bot.mind.powerUp = {
+                        category: collected.category,
+                        rarity: collected.rarity,
+                        expiresAt,
+                    };
+                    // Keep the worker's copy in lockstep with the bot's mind.
+                    worker.postMessage({
+                        type: "setPowerUp",
+                        playerId: botId,
+                        powerUp: {category: collected.category, rarity: collected.rarity, expiresAt},
+                    });
+                }
+            }
+        }
 
         worker.postMessage({
             type: "input",
             playerId: botId,
-            input,
-            camRot,
+            input: steering.input,
+            camRot: steering.camRot,
             tick: botTick,
             skin: bot.skin || "egg",
         });
     }
-}, 100);
+
+    // --- TEMP BOT MODE DIAGNOSTIC (one line per second) ---
+    if (now - lastBotModeLogAt > 1000) {
+        lastBotModeLogAt = now;
+        const summary = [...bots.values()]
+            .map((b) => {
+                const style = b.mind.evadeStyle ? `/${b.mind.evadeStyle}` : "";
+                const dist = Number.isFinite(b.lastDist) ? b.lastDist.toFixed(1) : "n/a";
+                return `${b.name}:${b.mind.mode}${style}@${dist}`;
+            })
+            .join(", ");
+        debugLog("bot", "[BOT MODE] %s", summary);
+    }
+    // --- END TEMP BOT MODE DIAGNOSTIC ---
+}, 1000 / 10); // 10Hz = 100ms
+
 
 wss.on("listening", () => {
     debugLog("[WS SERVER] WebSocket binary server listening on port 9208");

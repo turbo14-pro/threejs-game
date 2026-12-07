@@ -5,6 +5,10 @@ import {debugLog, debugWarn, debugError} from "../utils/debugLog.js";
 import {createInputSequenceTracker} from "../utils/inputSequence.js";
 import {getServerConfig} from "../config/envConfig.js";
 
+// --- TEMP BOT LOCATION DIAGNOSTIC ---
+let lastBotSnapshotLogAt = 0;
+// --- END TEMP BOT LOCATION DIAGNOSTIC ---
+
 /**
  * THE MULTIPLAYER HOOK
  * Handles the connection and syncing with the WS binary server.
@@ -22,6 +26,7 @@ export function useNetworking() {
     const triggerKnockback = useGameStore((state) => state.triggerKnockback);
     const addShockwave = useGameStore((state) => state.addShockwave);
     const triggerRipple = useGameStore((state) => state.triggerRipple);
+    const setWsRef = useGameStore((state) => state.setWsRef);
 
     useEffect(() => {
         // Only connect when we are in the game
@@ -69,6 +74,7 @@ export function useNetworking() {
         const ws = new WebSocket(wsUrl);
         ws.binaryType = "arraybuffer";
         wsRef.current = ws;
+        setWsRef(ws);
 
         debugLog("multiplayer", "   > WebSocket Created. Waiting for open...");
 
@@ -112,6 +118,31 @@ export function useNetworking() {
                     // Handle { p: [...], t: serverTick } snapshot format
                     const players = data.p || [];
                     const serverTick = data.t;
+
+                    // --- TEMP BOT LOCATION DIAGNOSTIC ---
+                    const botLogNow = Date.now();
+                    const shouldLogBotSnapshot = botLogNow - lastBotSnapshotLogAt > 1000;
+                    if (shouldLogBotSnapshot) {
+                        lastBotSnapshotLogAt = botLogNow;
+                        const bots = players.filter((p) => typeof p?.id === "string" && p.id.startsWith("bot-"));
+                        debugLog(
+                            "bot",
+                            "[BOT SNAPSHOT] total=%d bots=%d",
+                            players.length,
+                            bots.length,
+                            bots.map((b) => ({id: b.id, pos: b.pos}))
+                        );
+                        if (bots.length === 0) {
+                            debugLog(
+                                "bot",
+                                "[BOT SNAPSHOT] NO bots in payload (total=%d) ids=%o",
+                                players.length,
+                                players.map((p) => p?.id)
+                            );
+                        }
+                    }
+                    // --- END TEMP BOT LOCATION DIAGNOSTIC ---
+
                     players.forEach((p) => {
                         if (p.pos) {
                             /*console.log(`[NETWORKING HOOK RECEIVE] player=${p.id} posY=${p.pos[1]?.toFixed(2)}`);*/
@@ -119,10 +150,27 @@ export function useNetworking() {
                     });
                     updateRemotePlayers(players);
 
+                    // --- TEMP BOT LOCATION DIAGNOSTIC ---
+                    if (shouldLogBotSnapshot) {
+                        debugLog(
+                            "bot",
+                            "[BOT SNAPSHOT] remotePlayers bots in store=%d",
+                            Object.keys(useGameStore.getState().remotePlayers ?? {}).filter((id) =>
+                                id.startsWith("bot-")
+                            ).length
+                        );
+                    }
+                    // --- END TEMP BOT LOCATION DIAGNOSTIC ---
+
                     // Update server tick in store for LatencyGraph
                     if (serverTick !== undefined) {
                         useGameStore.getState().setServerTick(serverTick);
                     }
+
+                    // Server-authoritative power-ups: the global coin list and
+                    // this player's own active power-up.
+                    useGameStore.getState().setPowerUps(data.pu || []);
+                    useGameStore.getState().setServerPowerUp(data.selfPowerUp ?? null);
                     break;
                 }
 
@@ -172,6 +220,31 @@ export function useNetworking() {
                     break;
                 }
 
+                case "powerUpSpawn": {
+                    // Server-authoritative power-up spawn
+                    useGameStore.getState().addPowerUp(data.powerUp);
+                    break;
+                }
+
+                case "powerUpCollected": {
+                    // The server removed the coin for everyone. If we are the
+                    // collector, record the score/notification; the authoritative
+                    // `powerUp` state arrives separately via `setPowerUp`.
+                    useGameStore.getState().removePowerUp(data.powerUpId);
+                    if (data.collectorId === playerIdRef.current && data.powerUp) {
+                        useGameStore
+                            .getState()
+                            .collectPowerUp(data.powerUp.category, data.powerUp.rarity);
+                    }
+                    break;
+                }
+
+                case "setPowerUp": {
+                    // Server-confirmed active power-up (with authoritative expiry).
+                    useGameStore.getState().setServerPowerUp(data.powerUp ?? null);
+                    break;
+                }
+
                 default:
                     debugWarn(`[Network Trace] Unknown WS message type: ${data.type}`);
             }
@@ -187,6 +260,7 @@ export function useNetworking() {
             debugLog("multiplayer", "   > WS Connection closed.");
             wsRef.current = null;
             playerIdRef.current = null;
+            setWsRef(null);
             setNetworkStatus("OFFLINE");
         };
 
