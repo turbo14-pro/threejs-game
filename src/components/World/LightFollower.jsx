@@ -24,7 +24,7 @@ import {useGameStore} from "../../store/useGameStore";
 export default function LightFollower({lightRef}) {
     const scene = useThree((state) => state.scene);
     const gl = useThree((state) => state.gl);
-    const offset = new THREE.Vector3(0, 50, 50);
+    const offset = new THREE.Vector3(0, 30, 50);
     const targetPos = new THREE.Vector3();
     const clampedTarget = new THREE.Vector3();
     const currentLightRef = useRef(null);
@@ -77,9 +77,7 @@ export default function LightFollower({lightRef}) {
         const distance = Math.sqrt(pos.x * pos.x + pos.y * pos.y + pos.z * pos.z); // distance from origin
         // Actually we want distance from player to target
         const playerToTargetDist = Math.sqrt(
-            (targetPos.x - pos.x) ** 2 +
-            (targetPos.y - pos.y) ** 2 +
-            (targetPos.z - pos.z) ** 2
+            (targetPos.x - pos.x) ** 2 + (targetPos.y - pos.y) ** 2 + (targetPos.z - pos.z) ** 2
         );
         if (playerToTargetDist > maxDistance) {
             const scale = maxDistance / playerToTargetDist;

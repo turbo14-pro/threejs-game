@@ -3,9 +3,12 @@
  * Module-level shared state so bots can see and attack each other (and expose their
  * health), mirroring the setLocalPlayerWorldPos / getLocalPlayerWorldPos pattern used
  * by PlayerController and PowerUpCoin.jsx.
+ *
+ * Bot names are persisted across respawns so the same bot keeps its name.
  */
 
 const bots = new Map();
+const botNames = new Map(); // id -> name persistence across respawns
 
 /**
  * Registers one bot so other bots can target it.

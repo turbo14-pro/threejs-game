@@ -65,8 +65,8 @@ function SkinPodium({character, position, padOffset}) {
         <group position={position}>
             {/* Podium Plate */}
             <mesh position={[0, 0, 0]} receiveShadow>
-                <cylinderGeometry args={[2.5, 2.7, 2.5, 32]} />
-                <meshStandardMaterial color="#e0e0e0" metalness={0.9} roughness={0.05} envMapIntensity={2} />
+                <cylinderGeometry args={[2.5, 3, 2.9, 32]} />
+                <meshStandardMaterial color="#e0e0e0" metalness={1} roughness={0.2} envMapIntensity={1} />
             </mesh>
 
             {/* Model */}
@@ -156,21 +156,21 @@ export default function Arena() {
         extent: cerealBoxExtent,
     } = useCerealBoxAssets();
 
-    // Helper: generate procedural wood canvas with a given base color
-    const makeWoodCanvas = (baseColor) => {
+    // Helper: generate procedural wood canvas with color and bump map
+    const makeWoodCanvas = (baseColor, contrast) => {
         const canvas = document.createElement("canvas");
         canvas.width = canvas.height = 512;
         const ctx = canvas.getContext("2d");
         ctx.fillStyle = baseColor;
         ctx.fillRect(0, 0, 512, 512);
 
-        for (let i = 0; i < 2000; i++) {
+        for (let i = 0; i < 1000; i++) {
             const x = Math.random() * 512;
             const y = Math.random() * 512;
-            const length = 40 + Math.random() * 150;
-            const opacity = 0.05 + Math.random() * 0.15;
-            ctx.strokeStyle = `rgba(30, 20, 10, ${opacity})`;
-            ctx.lineWidth = 0.5 + Math.random() * 1.5;
+            const length = 100 + Math.random() * 150;
+            const opacity = contrast + Math.random() * 0.5;
+            ctx.strokeStyle = `rgba(30, 20, 20, ${opacity})`;
+            ctx.lineWidth = contrast + Math.random() * 1.5;
             ctx.beginPath();
             ctx.moveTo(x, y);
             ctx.bezierCurveTo(
@@ -184,14 +184,30 @@ export default function Arena() {
             ctx.stroke();
         }
 
-        const tex = new THREE.CanvasTexture(canvas);
-        tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
-        tex.repeat.set(5, 5);
-        return tex;
+        // Create color texture
+        const colorTex = new THREE.CanvasTexture(canvas);
+        colorTex.wrapS = colorTex.wrapT = THREE.MirroredRepeatWrapping;
+        colorTex.repeat.set(30, 10);
+        colorTex.format = THREE.RGBAFormat;
+        colorTex.type = THREE.UnsignedByteType;
+        colorTex.colorSpace = THREE.NoColorSpace; // Required for color data textures
+        colorTex.needsUpdate = true;
+
+        const bumpTex = new THREE.CanvasTexture(canvas);
+        bumpTex.wrapS = colorTex.wrapT = THREE.MirroredRepeatWrapping;
+        bumpTex.repeat.set(30, 10);
+        bumpTex.format = THREE.RGBAFormat;
+        bumpTex.type = THREE.UnsignedByteType;
+        bumpTex.colorSpace = THREE.NoColorSpace; // Required for color data textures
+        bumpTex.needsUpdate = true;
+
+        return {colorTex, bumpTex};
     };
 
-    const woodTexture = useMemo(() => makeWoodCanvas("#3d2b1f"), []);
-    const darkWoodTexture = useMemo(() => makeWoodCanvas("#2a1c13"), []);
+    // Extreme wood color for debugging - bright white base with dark grain
+    const {colorTex: woodTexture} = useMemo(() => makeWoodCanvas("#927c66", 0), []);
+    const {bumpTex: woodBumpTexture} = useMemo(() => makeWoodCanvas("#ffffff", 3), []);
+    const {colorTex: darkWoodTexture, bumpTex: darkWoodBumpTexture} = useMemo(() => makeWoodCanvas("#4d4238"), []);
 
     // Seeded random for synced layouts
     const seededRandom = (seed) => {
@@ -202,7 +218,24 @@ export default function Arena() {
         };
     };
 
-    const woodMaterial = <meshStandardMaterial map={woodTexture} roughness={0.8} />;
+    // Use normal map to affect how light shines off the surface
+    // Add clearcoat for wood-like sheen - simulates clear protective finish
+    // map={woodTexture} provides the wood grain colors
+    // normalMap={woodNormalMap} affects how light shines off the surface
+    const woodMaterial = (
+        <meshPhysicalMaterial
+            reflectivity={1}
+            clearcoat={0.5}
+            map={woodTexture}
+            specular={0x6e3e10}
+            shininess={0}
+            roughness={0.5}
+            envMapIntensity={1}
+            metalness={0}
+            bumpMap={woodBumpTexture}
+            bumpScale={1}
+        />
+    );
 
     const cerealBoxes = useMemo(() => {
         const random = seededRandom(42); // SYNC SEED
@@ -320,9 +353,10 @@ export default function Arena() {
         const playerPos = getLocalPlayerWorldPos();
         if (!playerPos || !playerPos.x) return;
         const dx = playerPos.x - 0;
-        const dz = playerPos.z - -53;
+        const dz = playerPos.z - -40;
         const dist = Math.sqrt(dx * dx + dz * dz);
-        if (dist < 4 && !buttonTriggered.current) {
+        const yInRange = playerPos.y >= 97 && playerPos.y <= 105;
+        if (dist < 4 && !buttonTriggered.current && yInRange) {
             buttonTriggered.current = true;
             debugLog("arena", "START BUTTON: DISTANCE TRIGGER — spawning (dist:", dist.toFixed(1), ")");
             useGameStore.getState().spawnPlayerAtRandomLocation();
@@ -364,12 +398,12 @@ export default function Arena() {
             {/* podium riser */}
             <group position={[0, 101.5, 43]} rotation={[0, 0, 0]}>
                 {/* SKIN PODIUMS (These are the "Blue walk on buttons" that switch skin) */}
-                <SkinPodium character="Avo" position={[-8, 0.5, 0]} padOffset={[0, -1, -5]} />
-                <SkinPodium character="Egg" position={[8, 0.5, 0]} padOffset={[0, -1, -6]} />
-                <SkinPodium character="HDog" position={[14, 0.5, 0]} padOffset={[0, -1, -6]} />
+                <SkinPodium character="Avo" position={[-8, 1, 0]} padOffset={[0, -1.5, -5]} />
+                <SkinPodium character="Egg" position={[8, 1, 0]} padOffset={[0, -1.5, -6]} />
+                <SkinPodium character="HDog" position={[14, 1, 0]} padOffset={[0, -1.5, -6]} />
 
                 <TextDrei
-                    position={[0, 0.2, -0.51]}
+                    position={[0, 0.6, -0.51]}
                     rotation={[0, Math.PI * 1, 0]}
                     fontSize={1.3}
                     color="#afafaf"
@@ -381,7 +415,7 @@ export default function Arena() {
                     outlineColor="#9900ff">
                     Choose a skin
                 </TextDrei>
-                <RigidBody type="fixed" position={[0, 0.7, 0]} colliders="cuboid">
+                <RigidBody type="fixed" position={[0, 0.8, 0]} colliders="cuboid">
                     <mesh receiveShadow>
                         <extrudeGeometry
                             args={[
@@ -400,7 +434,7 @@ export default function Arena() {
                                 },
                             ]}
                         />
-                        <meshStandardMaterial color="#dce5eb" metalness={0.9} roughness={0.01} envMapIntensity={2} />
+                        <meshStandardMaterial color="#595c5e" metalness={0.5} roughness={0.3} envMapIntensity={0.8} />
                     </mesh>
                 </RigidBody>
             </group>
@@ -410,9 +444,9 @@ export default function Arena() {
                     <boxGeometry args={[49, 0, 99]} />
                     <meshStandardMaterial
                         map={darkWoodTexture}
-                        bumpMap={darkWoodTexture}
-                        bumpScale={(10, 10)}
-                        roughness={0.6}
+                        bumpMap={darkWoodBumpTexture}
+                        bumpScale={0.4}
+                        roughness={0.5}
                     />
                 </mesh>
             </RigidBody>
@@ -614,16 +648,16 @@ export default function Arena() {
                 </RigidBody>
             </group>
             {/* Carpet Runner */}
-            <mesh position={[0, 101.06, 0]} receiveShadow>
-                <boxGeometry args={[4, 0.12, 70]} />
+            <mesh position={[0, 101.07, 0]} receiveShadow>
+                <boxGeometry args={[4, 0.12, 80]} />
                 <meshStandardMaterial color="#880000" roughness={0.8} />
             </mesh>
             <ArenaLightRays />
             {/* START BUTTON (Central on Platform 1) — direct distance-based trigger */}
             {matchPhase !== "BATTLE" && (
-                <group position={[0, 101.5, 8]}>
+                <group position={[0, 101.17, -40]}>
                     <TextDrei
-                        position={[0, 5, -58]}
+                        position={[0, 5, -8]}
                         rotation={[0, Math.PI * 180, 0]}
                         fontSize={2.5}
                         color="#9900ff"
@@ -635,7 +669,7 @@ export default function Arena() {
                         outlineColor="#9900ff">
                         JOIN BATTLE
                     </TextDrei>
-                    <mesh position={[0, 0, -50]}>
+                    <mesh position={[0, 0, 0]}>
                         <boxGeometry args={[6, 0.3, 6]} />
                         <meshStandardMaterial
                             color="#9900ff"

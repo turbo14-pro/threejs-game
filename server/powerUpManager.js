@@ -4,30 +4,30 @@
  * Mirrors client PowerUpManager.jsx logic but runs on the server.
  */
 
-import { POWERUP_EFFECTS, POWERUP_DURATIONS, POWERUP_COLLECT_DISTANCE } from "../src/config/playerConfig.js";
+import {POWERUP_EFFECTS, POWERUP_DURATIONS, POWERUP_COLLECT_DISTANCE} from "../src/config/playerConfig.js";
 
 // Arena bounds (matching client PowerUpManager.jsx)
-const TABLE_BOUNDS = { minX: -290, maxX: 290, minZ: -290, maxZ: 290 };
+const TABLE_BOUNDS = {minX: -290, maxX: 290, minZ: -290, maxZ: 290};
 const EXCLUSION_ZONES = [
-    { minX: -35, maxX: 35, minZ: -15, maxZ: 15 },         // Platform 1
-    { minX: -35, maxX: 35, minZ: -60, maxZ: -30 },        // Platform 2
-    { minX: -7.5, maxX: 7.5, minZ: -32.5, maxZ: -12.5 },  // Bridge
+    {minX: -35, maxX: 35, minZ: -15, maxZ: 15}, // Platform 1
+    {minX: -35, maxX: 35, minZ: -60, maxZ: -30}, // Platform 2
+    {minX: -7.5, maxX: 7.5, minZ: -32.5, maxZ: -12.5}, // Bridge
 ];
 
 const MAX_COINS = 8;
-const MIN_SPAWN_INTERVAL = 60;   // seconds
-const MAX_SPAWN_INTERVAL = 180;  // seconds
+const MIN_SPAWN_INTERVAL = 60; // seconds
+const MAX_SPAWN_INTERVAL = 180; // seconds
 const MIN_DISTANCE_BETWEEN = 10;
 // Horizontal pickup radius. Power-ups spawn at y=50 and drop visually, so only
 // the ground-plane (x/z) separation matters when validating a collection.
 const COLLECTION_DISTANCE = POWERUP_COLLECT_DISTANCE;
 
-const CATEGORIES = ['jump', 'speed', 'dash', 'slide'];
+const CATEGORIES = ["jump", "speed", "dash", "slide"];
 const RARITY_WEIGHTS = [
-    { rarity: 'bronze',  weight: 0.4 },
-    { rarity: 'silver',  weight: 0.3 },
-    { rarity: 'gold',    weight: 0.2 },
-    { rarity: 'diamond', weight: 0.1 },
+    {rarity: "bronze", weight: 0.4},
+    {rarity: "silver", weight: 0.3},
+    {rarity: "gold", weight: 0.2},
+    {rarity: "diamond", weight: 0.1},
 ];
 
 let powerUpIdCounter = 0;
@@ -43,7 +43,7 @@ function getRandomSpawnPosition(existingPowerUps) {
             x = TABLE_BOUNDS.minX + Math.random() * (TABLE_BOUNDS.maxX - TABLE_BOUNDS.minX);
             z = TABLE_BOUNDS.minZ + Math.random() * (TABLE_BOUNDS.maxZ - TABLE_BOUNDS.minZ);
             insideExclusion = EXCLUSION_ZONES.some(
-                (zone) => x >= zone.minX && x <= zone.maxX && z >= zone.minZ && z <= zone.maxZ,
+                (zone) => x >= zone.minX && x <= zone.maxX && z >= zone.minZ && z <= zone.maxZ
             );
         } while (insideExclusion);
 
@@ -66,11 +66,11 @@ function getRandomCategory() {
 function getRandomRarity() {
     const r = Math.random();
     let cumulative = 0;
-    for (const { rarity, weight } of RARITY_WEIGHTS) {
+    for (const {rarity, weight} of RARITY_WEIGHTS) {
         cumulative += weight;
         if (r <= cumulative) return rarity;
     }
-    return 'bronze';
+    return "bronze";
 }
 
 function randomSpawnInterval() {
@@ -86,7 +86,7 @@ function spawnPowerUp() {
     const rarity = getRandomRarity();
     const spawnedAt = Date.now();
 
-    const powerUp = { id, position, category, rarity, spawnedAt, collectedBy: null };
+    const powerUp = {id, position, category, rarity, spawnedAt, collectedBy: null};
     powerUps.set(id, powerUp);
     return powerUp;
 }
@@ -101,7 +101,7 @@ function collectPowerUp(powerUpId, collectorId) {
 }
 
 function getActivePowerUps() {
-    return Array.from(powerUps.values()).map(p => ({
+    return Array.from(powerUps.values()).map((p) => ({
         id: p.id,
         position: p.position,
         category: p.category,
@@ -128,7 +128,7 @@ function startSpawnLoop(broadcastFn) {
     // then continue on the existing randomised 60–180 s cadence.
     const initialPowerUp = spawnPowerUp();
     if (initialPowerUp) {
-        broadcastFn({ type: 'powerUpSpawn', powerUp: initialPowerUp });
+        broadcastFn({type: "powerUpSpawn", powerUp: initialPowerUp});
     }
 
     nextSpawnInterval = randomSpawnInterval();
@@ -139,7 +139,7 @@ function startSpawnLoop(broadcastFn) {
         if (now >= nextSpawnAt) {
             const powerUp = spawnPowerUp();
             if (powerUp) {
-                broadcastFn({ type: 'powerUpSpawn', powerUp });
+                broadcastFn({type: "powerUpSpawn", powerUp});
             }
             nextSpawnInterval = randomSpawnInterval();
             nextSpawnAt = now + nextSpawnInterval * 1000;
@@ -147,7 +147,8 @@ function startSpawnLoop(broadcastFn) {
 
         // Clean up old collected power-ups (shouldn't happen but safety)
         for (const [id, p] of powerUps) {
-            if (p.collectedBy && now - p.spawnedAt > 300000) { // 5 min max lifetime
+            if (p.collectedBy && now - p.spawnedAt > 300000) {
+                // 5 min max lifetime
                 powerUps.delete(id);
             }
         }
@@ -168,7 +169,7 @@ function getPowerUpState() {
 function handleCollection(powerUpId, collectorId, broadcastFn) {
     const powerUp = collectPowerUp(powerUpId, collectorId);
     if (powerUp) {
-        broadcastFn({ type: 'powerUpCollected', powerUpId, collectorId, powerUp });
+        broadcastFn({type: "powerUpCollected", powerUpId, collectorId, powerUp});
         return powerUp;
     }
     return null;

@@ -2,6 +2,7 @@ import React, {useRef, useMemo, useEffect} from "react";
 import {useFrame} from "@react-three/fiber";
 import * as THREE from "three";
 import {RigidBody, CapsuleCollider} from "@react-three/rapier";
+import {Billboard, Text} from "@react-three/drei";
 import PlayerModel from "./PlayerModel.jsx";
 import {debugLog} from "../../utils/debugLog.js";
 
@@ -9,27 +10,69 @@ import {debugLog} from "../../utils/debugLog.js";
  * THE REMOTE PLAYER
  * Renders other players' characters and smooths their movement.
  * Uses 50ms jitter buffer with 3 snapshots for LAN optimization.
+ *
+ * Data format expected from server snapshot:
+ *   data.pos     : [x, y, z] position array
+ *   data.vel     : [vx, vy, vz] velocity array (optional)
+ *   data.rot     : rotation angle (y-axis)
+ *   data.groundY : ground height for Y correction (optional)
+ *   data.id      : player ID string
+ *   data.tick    : server tick number (optional)
+ *   data.anim    : animation state object (optional)
+ *   data.skin    : skin override (optional)
+ *   data.username: player username (optional, for non-bot players)
  */
 export default function RemotePlayer({data}) {
     const groupRef = useRef();
     const firstLoad = useRef(true);
-    const buffer = useRef([]); // [{ pos, vel, rot, t, serverTick }]
+    const buffer = useRef([]); // [{ pos: THREE.Vector3, vel: THREE.Vector3, rot, facingRot, groundY, t, serverTick }]
     const targetPos = useMemo(() => new THREE.Vector3(), []);
     const targetQuat = useMemo(() => new THREE.Quaternion(), []);
     const lastVel = useMemo(() => new THREE.Vector3(), []);
     const lastPacketTime = useRef(0);
     const lastBotLocLogRef = useRef(0); // TEMP BOT LOCATION DIAGNOSTIC
+const interpolationDelay = 16.67;
+
+    // Normalize data from server to ensure consistent shape
+    const normalizedData = useMemo(() => {
+        if (!data) return null;
+
+        // Handle both array pos [x,y,z] and object pos {x,y,z}
+        let pos = [0, 0, 0];
+        if (Array.isArray(data.pos) && data.pos.length >= 3) {
+            pos = [data.pos[0], data.pos[1], data.pos[2]];
+        } else if (data.pos && typeof data.pos === "object") {
+            pos = [data.pos.x ?? 0, data.pos.y ?? 0, data.pos.z ?? 0];
+        }
+
+        const vel = data.vel
+            ? [
+                  Number.isFinite(data.vel[0]) ? data.vel[0] : 0,
+                  Number.isFinite(data.vel[1]) ? data.vel[1] : 0,
+                  Number.isFinite(data.vel[2]) ? data.vel[2] : 0,
+              ]
+            : [0, 0, 0];
+
+        const rot = Number(data.rot ?? 0);
+        const groundY = Number.isFinite(data.groundY) ? data.groundY : -1;
+        const tick = data.tick !== undefined ? data.tick : 0;
+        const anim = data.anim || {};
+        const skin = data.skin || "egg";
+        const username = data.username || (data.id?.startsWith("bot-") ? data.name : null);
+
+        return {pos, vel, rot, groundY, tick, anim, skin, username};
+    }, [data]);
 
     // 1. UPDATE BUFFER: When new data arrives, add it to the list.
     // Drop corrupt snapshots — a single NaN pos poisons lerpVectors, then
     // setNextKinematicTranslation(NaN) traps WASM ("unreachable") and corrupts
     // the whole world (all later steps throw + aliasing panics).
     useEffect(() => {
-        if (!data || !data.pos) return;
-        const px = Number(data.pos[0]);
-        const py = Number(data.pos[1]);
-        const pz = Number(data.pos[2]);
-        const rot = Number(data.rot ?? 0);
+        if (!normalizedData) return;
+
+        const {pos, vel, rot, groundY, tick, anim, skin, username} = normalizedData;
+        const [px, py, pz] = pos;
+
         if (!Number.isFinite(px) || !Number.isFinite(py) || !Number.isFinite(pz)) return;
         if (!Number.isFinite(rot)) return;
         if (Math.abs(px) > 10000 || Math.abs(py) > 10000 || Math.abs(pz) > 10000) return;
@@ -46,7 +89,7 @@ export default function RemotePlayer({data}) {
                     px.toFixed(2),
                     py.toFixed(2),
                     pz.toFixed(2),
-                    data.groundY
+                    groundY
                 );
             }
         }
@@ -57,15 +100,15 @@ export default function RemotePlayer({data}) {
         buffer.current.push({
             pos: new THREE.Vector3(px, py, pz),
             vel: new THREE.Vector3(
-                Number.isFinite(data.vel?.[0]) ? data.vel[0] : 0,
-                Number.isFinite(data.vel?.[1]) ? data.vel[1] : 0,
-                Number.isFinite(data.vel?.[2]) ? data.vel[2] : 0
+                Number.isFinite(vel[0]) ? vel[0] : 0,
+                Number.isFinite(vel[1]) ? vel[1] : 0,
+                Number.isFinite(vel[2]) ? vel[2] : 0
             ),
             rot,
             facingRot: Number.isFinite(data.facingRot) ? data.facingRot : rot,
-            groundY: Number.isFinite(data.groundY) ? data.groundY : -1,
+            groundY,
             t: Date.now(),
-            serverTick: data.tick || 0,
+            serverTick: tick,
         });
 
         // Track last packet time for extrapolation
@@ -73,13 +116,12 @@ export default function RemotePlayer({data}) {
 
         // Keep buffer lean - 3 snapshots for 50ms jitter buffer
         if (buffer.current.length > 3) buffer.current.shift();
-    }, [data]);
+    }, [normalizedData, data]);
 
     useFrame((_state, _delta) => {
-        if (!groupRef.current || !data || buffer.current.length === 0) return;
+        if (!groupRef.current || !normalizedData || buffer.current.length === 0) return;
 
-        // 2. INTERPOLATION: Find the right spot in the past (30ms delay for LAN)
-        const interpolationDelay = 30;
+        // 2. INTERPOLATION: Find the right spot in the past (16.67ms delay for LAN at 60Hz)
         const targetTime = Date.now() - interpolationDelay;
 
         // Check if packets are stalled (no new data within 100ms)
@@ -169,19 +211,31 @@ export default function RemotePlayer({data}) {
             colider={true}
             userData={{
                 type: "remote-player",
-                id: data.id,
-                isSliding: data.anim?.sl,
+                id: normalizedData?.id,
+                isSliding: normalizedData?.anim?.sl,
             }}>
             <CapsuleCollider args={[1.5, 1]} />
 
+            {/* Floating name tag — billboarded so it always faces the camera */}
+            {/* Bots show their bot name, human players show their username */}
+            {/* Small font, No outline, position y=5.5 */}
+            {(normalizedData?.id?.startsWith("bot-") && normalizedData?.name) ||
+                (normalizedData?.username && !normalizedData?.id?.startsWith("bot-") && (
+                    <Billboard position={[0, 5.5, 0]}>
+                        <Text fontSize={0.7} color="#ffffff" anchorX="center" anchorY="middle">
+                            {normalizedData?.id?.startsWith("bot-") ? normalizedData?.name : normalizedData?.username}
+                        </Text>
+                    </Billboard>
+                ))}
+
             <group>
                 <PlayerModel
-                    isMoving={data.anim?.mv}
-                    moveDir={data.anim?.dir}
-                    isSprinting={data.anim?.spr}
-                    jumpPhase={data.anim?.jp}
-                    isSliding={data.anim?.sl}
-                    skinOverride={data.skin || "egg"}
+                    isMoving={normalizedData?.anim?.mv}
+                    moveDir={normalizedData?.anim?.dir}
+                    isSprinting={normalizedData?.anim?.spr}
+                    jumpPhase={normalizedData?.anim?.jp}
+                    isSliding={normalizedData?.anim?.sl}
+                    skinOverride={normalizedData?.skin || "egg"}
                 />
             </group>
         </RigidBody>

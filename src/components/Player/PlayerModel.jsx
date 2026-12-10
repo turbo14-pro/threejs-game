@@ -5,6 +5,12 @@ import {useFrame, useThree} from "@react-three/fiber";
 import * as THREE from "three";
 import * as SkeletonUtils from "three/examples/jsm/utils/SkeletonUtils.js";
 import {useGameStore} from "../../store/useGameStore";
+import {
+    applyBumpMapToMaterial,
+    applyBumpMapsToScene,
+    getBumpConfigForMaterial,
+    BumpMapPresets,
+} from "../../utils/bumpMapUtils";
 
 /**
  * Add a soft, bright rim light while preserving the character's base colors.
@@ -55,6 +61,7 @@ const PlayerModel = ({
     skinOverride,
     jumpTransitionId = 0,
 }) => {
+    // Hook calls must be at the top level - moved outside useMemo
     const {localSkin, globalAnimConfig} = useGameStore(
         useShallow((state) => ({
             localSkin: state.player.selectedSkin,
@@ -121,6 +128,11 @@ const PlayerModel = ({
     const clone = useMemo(() => {
         if (!sourceScene) return null;
         const c = SkeletonUtils.clone(sourceScene);
+
+        // Apply bump maps based on skin type and material names
+        // Use localSkin from top-level hook (already retrieved above)
+        const skinType = localSkin || "egg"; // default to egg
+
         c.traverse((node) => {
             if (node.isMesh) {
                 node.castShadow = true;
@@ -128,12 +140,35 @@ const PlayerModel = ({
                 if (!node.geometry?.attributes?.normal) {
                     node.geometry.computeVertexNormals();
                 }
-                const applyMaterial = (material) => applyCharacterMaterials(material.clone());
+
+                // Apply bump maps to materials based on name and skin type
+                const applyMaterial = (material) => {
+                    const cloned = material.clone();
+
+                    // Get bump config based on material name and skin type
+                    const bumpConfig = getBumpConfigForMaterial(material.name || "default", skinType);
+
+                    // Apply the bump map enhancement using pre-imported BumpMapPresets
+                    return applyBumpMapToMaterial(cloned, {
+                        preset:
+                            Object.keys(BumpMapPresets).find(
+                                (key) => JSON.stringify(BumpMapPresets[key]) === JSON.stringify(bumpConfig)
+                            ) || "default",
+                        scale: bumpConfig.scale,
+                        intensity: bumpConfig.intensity,
+                        clampMax: bumpConfig.clampMax,
+                    });
+                };
+
                 node.material = Array.isArray(node.material)
                     ? node.material.map(applyMaterial)
                     : applyMaterial(node.material);
             }
         });
+
+        // Apply bump maps to the entire scene for any meshes not caught in traverse
+        applyBumpMapsToScene(c, skinType);
+
         return c;
     }, [sourceScene]);
 
@@ -385,7 +420,6 @@ function ContactShadow({characterRef, isLocalPlayer = true}) {
 
     const shadowRef = useRef();
     const raycasterRef = useRef(new THREE.Raycaster());
-    const frameCounterRef = useRef(0);
     const lastHitPointRef = useRef(new THREE.Vector3(0, 0, 0));
 
     // Create shadow texture
@@ -425,55 +459,66 @@ function ContactShadow({characterRef, isLocalPlayer = true}) {
         shadowRef.current.position.x = worldPos.x;
         shadowRef.current.position.z = worldPos.z;
 
-        if (useRaycastShadow) {
-            // Raycast from character's feet level to find surface they're standing on
-            // This works for: ground, top of obstacles, AND inside obstacles
-            frameCounterRef.current++;
-            // Update hit point more frequently - every frame instead of every 3 frames
-            // to reduce lag when character jumps/falls from height
-            const rayOrigin = new THREE.Vector3(worldPos.x, worldPos.y + 0.1, worldPos.z);
-            raycasterRef.current.set(rayOrigin, new THREE.Vector3(0, -1, 0));
-            raycasterRef.current.far = 150;
-            // Get all intersections, then filter out player objects
-            const allIntersects = raycasterRef.current.intersectObjects(scene.children, true);
-            const intersects = allIntersects.filter((hit) => {
-                const obj = hit.object;
-                if (obj.userData?.type === "player") return false;
-                if (obj.parent?.userData?.type === "player") return false;
-                return true;
-            });
-            if (intersects.length > 0) {
-                lastHitPointRef.current.copy(intersects[0].point);
-            }
-            // Also update if character has fallen significantly to avoid stale position lag
-            const yDiff = Math.abs(lastHitPointRef.current.y - worldPos.y);
-            if (yDiff > 5) {
-                // Character moved significantly downward - force hit point update
-                // Find the highest non-player intersection to use as floor
-                const nonPlayerIntersects = allIntersects.filter((hit) => {
-                    const obj = hit.object;
-                    if (obj.userData?.type === "player") return false;
-                    if (obj.parent?.userData?.type === "player") return false;
-                    return true;
-                });
-                if (nonPlayerIntersects.length > 0) {
-                    // Use the highest intersection (closest to ray origin)
-                    nonPlayerIntersects.sort((a, b) => a.point.y - b.point.y);
-                    lastHitPointRef.current.copy(nonPlayerIntersects[0].point);
+        // Raycast downward from character to find surface below
+        // Start 0.01 above character to avoid self-intersection
+        const rayOrigin = new THREE.Vector3(worldPos.x, worldPos.y + 0.01, worldPos.z);
+        raycasterRef.current.set(rayOrigin, new THREE.Vector3(0, -1, 0));
+        raycasterRef.current.far = 120;
+        const allIntersects = raycasterRef.current.intersectObjects(scene.children, true);
+
+        // Filter out player objects and find the highest intersection (closest to ray origin)
+        // Strategy: Only consider intersections BELOW the player, then sort by Y position
+        const intersects = allIntersects.filter((hit) => {
+            const obj = hit.object;
+            // Get hit world position
+            const hitWorldPos = new THREE.Vector3();
+            obj.getWorldPosition(hitWorldPos);
+            // Only consider intersections at or below the player (hit Y <= player world Y + tolerance)
+            // This ensures we hit the ground/floor the player is on, not objects above the player
+            // Tolerance of 1 unit allows the player to be exactly on the floor
+            // Use world position to match hitWorldPos which is also in world space
+            const charWorldPos = new THREE.Vector3();
+            characterRef.current.getWorldPosition(charWorldPos);
+            const isAtOrBelowPlayer = hitWorldPos.y <= charWorldPos.y + 1.0;
+            if (!isAtOrBelowPlayer) return false;
+
+            // SECONDARY: Parent chain walk for userData.type "player" (fallback)
+            let isPlayerByUserData = false;
+            let current = obj;
+            for (let depth = 0; depth < 20; depth++) {
+                if (!current) break;
+                if (current.userData?.type === "player") {
+                    isPlayerByUserData = true;
+                    break;
+                }
+                if (current.parent) {
+                    current = current.parent;
+                } else {
+                    break;
                 }
             }
-            // Lerp Y to hit point, but clamp to reasonable range
-            let targetY = lastHitPointRef.current.y + 0.05;
-            // Clamp targetY to be between 0.05 and a fixed height above ground
-            targetY = Math.max(0.01, Math.min(targetY, 0.5));
-            shadowRef.current.position.y += (targetY - shadowRef.current.position.y) * 0.3;
-            // Keep shadow close to ground (fixed height), not following character Y position
-            // Removed worldPos.y + 1 clamp that caused shadow to follow character when jumping/falling
-            shadowRef.current.position.y = Math.max(0.01, Math.min(shadowRef.current.position.y, 0.5));
-        } else {
-            // Simple ground projection
-            shadowRef.current.position.y = 0.05;
+
+            // Player if userData tag matches
+            const isPlayer = isPlayerByUserData;
+            if (isPlayer) return false;
+            return true;
+        });
+
+        // Sort by y position (highest first = closest to character from below)
+        intersects.sort((a, b) => b.point.y - a.point.y);
+
+        if (intersects.length > 0) {
+            // Use the highest non-player intersection (first after sort)
+            lastHitPointRef.current.copy(intersects[0].point);
         }
+
+        // Position shadow 0.01 above the hit point (or at 0.01 if no hit found)
+        const shadowY = lastHitPointRef.current.y > -1 ? Math.max(0.01, lastHitPointRef.current.y + 0.01) : 0.01;
+
+        // Lerp smoothly to the target position
+        shadowRef.current.position.y += (shadowY - shadowRef.current.position.y) * 0.3;
+        // Clamp to prevent going below ground or too far above character
+        shadowRef.current.position.y = Math.max(0.01, Math.min(shadowRef.current.position.y, worldPos.y + 2));
     });
 
     if (!isLocalPlayer) return null; // Only show for local player for now

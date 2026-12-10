@@ -123,6 +123,12 @@ export const useGameStore = create(
                 // Fixed roster: every match runs 3 bots on normal skill. The lobby has
                 // no selectors, so the count and difficulty are constants, not state.
                 // Use deterministic seed (0x12345678) to match server's botNameSeed
+                // Bot names are persisted across respawns so the same bot keeps its name
+                botNames: new Map(
+                    buildBotRoster({count: DEFAULT_BOT_COUNT, difficulty: DEFAULT_BOT_DIFFICULTY, seed: 0x12345678}).map(
+                        (b) => [b.id, b.name]
+                    )
+                ),
                 bots: buildBotRoster({count: DEFAULT_BOT_COUNT, difficulty: DEFAULT_BOT_DIFFICULTY, seed: 0x12345678}),
                 botCount: DEFAULT_BOT_COUNT, // always 3
                 botDifficulty: DEFAULT_BOT_DIFFICULTY, // always normal

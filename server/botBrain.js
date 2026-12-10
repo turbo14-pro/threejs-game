@@ -119,8 +119,7 @@ export function createBotPersonality(name) {
     const d = unitFromHash(hashSeed(`${label}#4`));
     const e = unitFromHash(hashSeed(`${label}#5`));
     const evadeRoll = unitFromHash(hashSeed(`${label}#evade`));
-    const preferredEvade =
-        EVADE_STYLES[Math.min(EVADE_STYLES.length - 1, Math.floor(evadeRoll * EVADE_STYLES.length))];
+    const preferredEvade = EVADE_STYLES[Math.min(EVADE_STYLES.length - 1, Math.floor(evadeRoll * EVADE_STYLES.length))];
 
     return Object.freeze({
         seed: label,
@@ -218,14 +217,7 @@ function pickBreakLosObstacle(botPos, obstacles) {
  * - breakLos: the far side of the nearest obstacle relative to the player, or
  *   circle when there is no obstacle to hide behind.
  */
-export function computeEvadeTarget({
-    style,
-    botPos,
-    playerPos,
-    obstacles = [],
-    desiredRadius = 15,
-    sign = 1,
-} = {}) {
+export function computeEvadeTarget({style, botPos, playerPos, obstacles = [], desiredRadius = 15, sign = 1} = {}) {
     if (!botPos || !playerPos) return null;
 
     const offset = {x: botPos.x - playerPos.x, z: botPos.z - playerPos.z};

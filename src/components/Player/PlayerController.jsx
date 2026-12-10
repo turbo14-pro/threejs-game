@@ -199,6 +199,14 @@ export default function PlayerController({sendUpdate, rigidBodyRef: sharedBodyRe
                         true
                     );
 
+                    // Also update the history entry with the server's authoritative position
+                    // so future comparisons use the server's state as the baseline
+                    historyEntry.pos = {
+                        x: sPos[0],
+                        y: sPos[1],
+                        z: sPos[2],
+                    };
+
                     if (velValid) {
                         rigidBodyRef.current.setLinvel(
                             {

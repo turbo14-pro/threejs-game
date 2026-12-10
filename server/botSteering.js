@@ -25,7 +25,12 @@ export function shortestAngleDiff(from, to) {
  * Computes a unit-ish push vector away from any nearby table edge.
  * Returns {avoidX, avoidZ, avoidStrength}; avoidStrength is 0 when safely away.
  */
-export function computeEdgeAvoidance(botPos, tableMin = BOT_TABLE_MIN, tableMax = BOT_TABLE_MAX, margin = BOT_TABLE_MARGIN) {
+export function computeEdgeAvoidance(
+    botPos,
+    tableMin = BOT_TABLE_MIN,
+    tableMax = BOT_TABLE_MAX,
+    margin = BOT_TABLE_MARGIN
+) {
     let avoidX = 0;
     let avoidZ = 0;
     let avoidStrength = 0;
@@ -60,6 +65,9 @@ export function computeEdgeAvoidance(botPos, tableMin = BOT_TABLE_MIN, tableMax 
  * Computes bot input + camera rotation to approach targetPos while steering
  * away from table edges. Snaps heading directly (no slow smoothing) to avoid
  * the initial 180° flee; client interpolation smooths the visuals.
+ *
+ * Coordinate system: Worker forward for camRot θ is (-sinθ, -cosθ).
+ * To move toward world direction (dx, dz), we need camRot = atan2(-dx, -dz).
  */
 export function computeBotSteering({
     botPos,
@@ -68,8 +76,10 @@ export function computeBotSteering({
     tableMin = BOT_TABLE_MIN,
     tableMax = BOT_TABLE_MAX,
     margin = BOT_TABLE_MARGIN,
-    debugLabel = '',
-}) {
+    debugLabel = "",
+    // Personality modifiers for varied behavior
+    personality = null,
+} = {}) {
     const input = {w: true, a: false, s: false, d: false, jump: false, walk: false, dash: false, slide: false};
     let nearestDist = Infinity;
     if (!botPos) return {camRot, input, nearestDist};
@@ -78,6 +88,21 @@ export function computeBotSteering({
         const dx = targetPos.x - botPos.x;
         const dz = targetPos.z - botPos.z;
         nearestDist = Math.hypot(dx, dz);
+
+        // Personality-based approach distance: cautious bots keep more distance
+        const approachDistance = personality
+            ? 3 + personality.caution * 5 // 3-8 units based on caution
+            : 5; // default
+
+        // Smooth approach: reduce forward input as we get closer, but don't stop completely
+        // This prevents oscillation when at the approach distance boundary
+        let forwardInput = 1.0;
+        if (nearestDist <= approachDistance * 1.5) {
+            // Smoothly reduce forward input as we approach the target distance
+            forwardInput = Math.max(0.2, (nearestDist - approachDistance * 0.5) / (approachDistance * 1.0));
+        }
+        input.w = forwardInput > 0.5; // Only move forward if input is strong enough
+
         const desiredRot = Math.atan2(dx, dz); // desired world direction (sin=dx/r, cos=dz/r)
         const {avoidX, avoidZ, avoidStrength} = computeEdgeAvoidance(botPos, tableMin, tableMax, margin);
         const moveX = Math.sin(desiredRot) + avoidX * avoidStrength;
@@ -90,10 +115,19 @@ export function computeBotSteering({
             camRot = Math.atan2(-normX, -normZ);
         }
         if (nearestDist < 15) input.jump = true;
-        
+
         // DEBUG: Log steering decisions
         if (debugLabel && Math.random() < 0.001) {
-            debugLog('bot', `[STEER ${debugLabel}] bot=(${botPos.x.toFixed(1)},${botPos.z.toFixed(1)}) target=(${targetPos.x.toFixed(1)},${targetPos.z.toFixed(1)}) dx=${dx.toFixed(1)} dz=${dz.toFixed(1)} desiredRot=${desiredRot.toFixed(3)} camRot=${camRot.toFixed(3)} avoid=(${avoidX.toFixed(2)},${avoidZ.toFixed(2)}) strength=${avoidStrength.toFixed(2)}`);
+            debugLog(
+                "bot",
+                `[STEER ${debugLabel}] bot=(${botPos.x.toFixed(1)},${botPos.z.toFixed(
+                    1
+                )}) target=(${targetPos.x.toFixed(1)},${targetPos.z.toFixed(1)}) dx=${dx.toFixed(1)} dz=${dz.toFixed(
+                    1
+                )} desiredRot=${desiredRot.toFixed(3)} camRot=${camRot.toFixed(3)} avoid=(${avoidX.toFixed(
+                    2
+                )},${avoidZ.toFixed(2)}) strength=${avoidStrength.toFixed(2)}`
+            );
         }
     } else {
         const {avoidX, avoidZ, avoidStrength} = computeEdgeAvoidance(botPos, tableMin, tableMax, margin);

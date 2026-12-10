@@ -86,13 +86,15 @@ export function useNetworking() {
             );
             setNetworkStatus("ONLINE");
 
-            // Send initial player info (skin, position) as a pos message
+            // Send initial player info (skin, position, username) as a pos message
             const initialSkin = useGameStore.getState().player.selectedSkin;
+            const username = useGameStore.getState().player.username;
             ws.send(
                 encode(
                     {
                         type: "pos",
                         skin: initialSkin,
+                        username: username,
                         pos: [0, 103, 0],
                         rot: Math.PI,
                         anim: {mv: false, dir: "for", jp: "none", spr: true},
@@ -232,9 +234,7 @@ export function useNetworking() {
                     // `powerUp` state arrives separately via `setPowerUp`.
                     useGameStore.getState().removePowerUp(data.powerUpId);
                     if (data.collectorId === playerIdRef.current && data.powerUp) {
-                        useGameStore
-                            .getState()
-                            .collectPowerUp(data.powerUp.category, data.powerUp.rarity);
+                        useGameStore.getState().collectPowerUp(data.powerUp.category, data.powerUp.rarity);
                     }
                     break;
                 }

@@ -37,10 +37,10 @@ const CATEGORY_CONFIG = {
 };
 
 const RARITY_CONFIG = {
-    bronze: {color: "#A37750", scale: 1.0, metalness: 0.95, roughness: 0.08},
-    silver: {color: "#D0D0D0", scale: 1.1, metalness: 0.95, roughness: 0.05},
-    gold: {color: "#FFE040", scale: 1.2, metalness: 0.98, roughness: 0.03},
-    diamond: {color: "#CBF4FF", scale: 1.3, metalness: 1.0, roughness: 0.01},
+    bronze: {color: "#A37750", scale: 1.0, metalness: 0.9, roughness: 0.1},
+    silver: {color: "#D0D0D0", scale: 1.1, metalness: 0.93, roughness: 0.1},
+    gold: {color: "#FFE040", scale: 1.2, metalness: 0.98, roughness: 0.05},
+    diamond: {color: "#CBF4FF", scale: 1.3, metalness: 1.0, roughness: 0.05},
 };
 
 const COLLECT_DISTANCE = POWERUP_COLLECT_DISTANCE;
@@ -218,7 +218,7 @@ export function PowerUpCoin({spawnPosition = [0, 50, 0], category = "speed", rar
                             bumpScale={2.4}
                             envMapIntensity={3}
                             clearcoat={1.0}
-                            clearcoatRoughness={0.05}
+                            clearcoatRoughness={0.5}
                         />
                     </mesh>
                 </group>

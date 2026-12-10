@@ -1,5 +1,5 @@
-/**
- * WS Binary Server — Phase B: WebSocket Binary Migration
+﻿/**
+ * WS Binary Server â€” Phase B: WebSocket Binary Migration
  * Replaces Geckos.io WebRTC teleport-sync with WS binary AUTH+PRED+INTERP.
  * Runs physics in worker_thread at 30Hz, broadcasts snapshots at 20Hz.
  *
@@ -15,14 +15,9 @@ import * as THREE from "three";
 import {PLAYER_BASELINE} from "../src/utils/baseGame.js";
 import {debugLog} from "../src/utils/debugLog.js";
 import {computeBotSteering} from "./botSteering.js";
-import {BOT_NAME_POOL, pickRandomBotNames} from "../src/components/Player/botRoster.js";
+import {pickRandomBotNames, getSkinForBotName, getTraitMultipliersForName} from "../src/components/Player/botRoster.js";
 import {createBotMind, decideBotAction} from "./botBrain.js";
-import {
-    startSpawnLoop,
-    handleCollection,
-    getActivePowerUps,
-    isWithinCollectionDistance,
-} from "./powerUpManager.js";
+import {startSpawnLoop, handleCollection, getActivePowerUps, isWithinCollectionDistance} from "./powerUpManager.js";
 import {resolvePowerUpExpiresAt} from "./powerUpEffects.js";
 
 const __filename = fileURLToPath(import.meta.url);
@@ -42,7 +37,7 @@ const wss = new WebSocketServer({port: 9208});
 wss.on("error", (err) => {
     if (err.code === "EADDRINUSE") {
         console.error(
-            "[WS Server] FATAL: port 9208 is already in use — another server (likely stale) is running. " +
+            "[WS Server] FATAL: port 9208 is already in use â€” another server (likely stale) is running. " +
                 "Stop it before starting a new one, or your browser may be stuck on the old server."
         );
     } else {
@@ -64,8 +59,8 @@ function broadcastToClients(payload) {
     }
 }
 
-// Entity culling: interest radius (units) — only send players within this distance
-const INTEREST_RADIUS = 200;
+// Entity culling: interest radius (units) â€” only send players within this distance
+const INTEREST_RADIUS = 200; // bots always visible
 
 // Change detection: per-viewer last-sent state hash
 const viewerState = new Map(); // ws -> { lastHash, lastPlayers, lastYByPlayer }
@@ -83,7 +78,7 @@ const playerSlideUntil = new Map(); // playerId -> ms timestamp
 // Declared before the worker message handler so `botFell` can access them.
 const bots = new Map();
 const BOT_COUNT = 3;
-// Cosine of the half-angle of the bot's power-up view cone (~60° either side).
+// Cosine of the half-angle of the bot's power-up view cone (~60Â° either side).
 const BOT_POWERUP_CONE_COS = 0.5;
 let nextBotIndex = 0;
 
@@ -91,56 +86,36 @@ let nextBotIndex = 0;
 // This ensures server and client generate identical name sequences
 let botNameSeed = 0;
 
-// Pre-generate bot names deterministically (same as client buildBotRoster)
-function generateBotNames(seed) {
-    // Use a simple deterministic RNG based on seed
-    let state = seed >>> 0;
-    const rng = () => {
-        state = (state + 0x6d2b79f5) | 0;
-        let t = state;
-        t = Math.imul(t ^ (t >>> 15), t | 1);
-        t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
-        return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
-    };
-    
-    const pool = BOT_NAME_POOL;
-    const names = [];
-    const used = new Set();
-    for (let i = 0; i < BOT_COUNT; i++) {
-        let name = pool[Math.floor(rng() * pool.length) % pool.length];
-        for (let retry = 0; retry < 10 && used.has(name); retry++) {
-            name = pool[Math.floor(rng() * pool.length) % pool.length];
-        }
-        used.add(name);
-        names.push(name);
-    }
-    return names;
-}
-
 // World obstacles from the worker snapshot, used by evade/breakLos + waypoints.
 let worldObstacles = [];
 
-// TEMP BOT AI DIAGNOSTIC — mode summary at most once per second.
+// TEMP BOT AI DIAGNOSTIC â€” mode summary at most once per second.
 let lastBotModeLogAt = 0;
 
-function spawnBot(slot = null) {
+function spawnBot(slot = null, name = null) {
     // If slot not provided, use nextBotIndex (for initial spawn)
     // If slot provided, reuse that slot (for respawn)
     const useSlot = slot !== null ? slot : nextBotIndex++;
     const botId = `bot-${useSlot}`;
-    
-    // Generate names using deterministic seed (matches client buildBotRoster)
-    const botNames = generateBotNames(botNameSeed);
-    const name = botNames[useSlot % botNames.length] || BOT_NAME_POOL[useSlot % BOT_NAME_POOL.length];
-    
-    worker.postMessage({type: "addBot", playerId: botId});
+
+    // Use provided name (for respawn persistence), or generate deterministically
+    let botName;
+    if (name !== null) {
+        botName = name;
+    } else {
+        // Generate names using deterministic seed (matches client buildBotRoster)
+        const botNames = pickRandomBotNames(BOT_COUNT, botNameSeed);
+        botName = botNames[useSlot % BOT_COUNT];
+    }
+
+    worker.postMessage({type: "addBot", playerId: botId, name});
     bots.set(botId, {
         id: botId,
         bodyId: botId,
         name,
         mind: createBotMind({name}),
         lastSeen: Date.now(),
-        skin: "egg",
+        skin: getSkinForBotName(botName),
         anim: {},
         camRot: 0,
         targetId: null,
@@ -154,8 +129,12 @@ function spawnBot(slot = null) {
         lastDist: Infinity,
         lastDistAt: 0,
         playerRetreating: false,
+        // Position will be set when first snapshot arrives from physics worker
+        pos: null,
+        positionInitialized: false,
     });
     debugLog(`[WS SERVER] Bot created: ${botId} (${name})`);
+    debugLog("bot", "[BOT SPAWN] %s added to bots map, bots.size=%d", botId, bots.size);
     return botId;
 }
 
@@ -171,7 +150,7 @@ function hashState(players, activePowerUps = [], selfPowerUp = null) {
             3
         )}:${p.vel?.[0]?.toFixed(3)},${p.vel?.[1]?.toFixed(3)},${p.vel?.[2]?.toFixed(3)}:${p.rot}:${p.groundY}:${
             p.skin
-        }:${JSON.stringify(p.anim)}|`;
+        }:${p.username || ""}:${JSON.stringify(p.anim)}|`;
     }
     str += `pu:${JSON.stringify(activePowerUps)}:sp:${JSON.stringify(selfPowerUp)}`;
     let hash = 0;
@@ -192,21 +171,48 @@ worker.on("message", (msg) => {
 
             // Track all positions for bot AI
             for (const p of playerList) {
-                if (p.pos && p.pos.length === 3) {
-                    playerPositions.set(p.id, {
-                        x: p.pos[0],
-                        y: p.pos[1],
-                        z: p.pos[2],
-                        vx: p.vel?.[0] ?? 0,
-                        vz: p.vel?.[2] ?? 0,
-                        sliding: !!p.sliding,
-                    });
-                    // A sliding player leaves a short near-miss window open.
-                    if (p.sliding) playerSlideUntil.set(p.id, Date.now() + 350);
-                    // Update bot positions from snapshot
-                    if (p.id && p.id.startsWith("bot-")) {
-                        const bot = bots.get(p.id);
-                        if (bot) bot.pos = {x: p.pos[0], y: p.pos[1], z: p.pos[2]};
+                // Robust position extraction - handle both array [x,y,z] and object {x,y,z}
+                let pos = {x: 0, y: 0, z: 0};
+                if (Array.isArray(p.pos) && p.pos.length >= 3) {
+                    pos = {x: p.pos[0], y: p.pos[1], z: p.pos[2]};
+                } else if (p.pos && typeof p.pos === "object") {
+                    pos = {x: p.pos.x ?? 0, y: p.pos.y ?? 0, z: p.pos.z ?? 0};
+                }
+
+                playerPositions.set(p.id, {
+                    x: pos.x,
+                    y: pos.y,
+                    z: pos.z,
+                    vx: p.vel?.[0] ?? 0,
+                    vz: p.vel?.[2] ?? 0,
+                    sliding: !!p.sliding,
+                });
+                // A sliding player leaves a short near-miss window open.
+                if (p.sliding) playerSlideUntil.set(p.id, Date.now() + 350);
+                // Update bot positions from snapshot
+                if (p.id && p.id.startsWith("bot-")) {
+                    const bot = bots.get(p.id);
+                    if (bot) {
+                        bot.pos = pos;
+                        if (!bot.positionInitialized) {
+                            bot.positionInitialized = true;
+                            botsPositionInitialized++;
+                            debugLog(
+                                "bot",
+                                "[BOT POS INIT] %s (%s) initialized at pos=(%.1f, %.1f, %.1f) (initialized: %d/%d)",
+                                p.id,
+                                bot.name,
+                                pos.x,
+                                pos.y,
+                                pos.z,
+                                botsPositionInitialized,
+                                BOT_COUNT
+                            );
+                        } else {
+                            debugLog("bot", "[BOT POS UPDATE] ", p.id, bot.name, pos.x, pos.y, pos.z);
+                        }
+                    } else {
+                        debugLog("bot", "[BOT POS UPDATE] %s NOT FOUND in bots map", p.id);
                     }
                 }
             }
@@ -222,7 +228,9 @@ worker.on("message", (msg) => {
                 // Filter out the viewer and cull players outside interest radius
                 const filtered = playerList.filter((p) => {
                     if (p.id === client.playerId) return false;
-                    if (!viewer) return true; // No viewer position — send all
+                    if (!viewer) return true;
+                    // bots are always visible - exclude from culling
+                    if (p.id && p.id.startsWith("bot-")) return true; // No viewer position â€” send all
                     const dx = p.pos[0] - viewer.pos[0];
                     const dz = p.pos[2] - viewer.pos[2];
                     return Math.sqrt(dx * dx + dz * dz) <= INTEREST_RADIUS;
@@ -243,10 +251,10 @@ worker.on("message", (msg) => {
                 viewerLastY.set(ws, lastYMap);
 
                 // Change detection covers players, the global power-up set and
-                // the viewer's own power-up — so an empty view still updates.
+                // the viewer's own power-up â€” so an empty view still updates.
                 const currentHash = hashState(interpolated, activePowerUps, selfPowerUp);
                 const prev = viewerState.get(ws);
-                if (prev && prev.hash === currentHash) continue; // No change — skip
+                if (prev && prev.hash === currentHash) continue; // No change â€” skip
 
                 viewerState.set(ws, {hash: currentHash, players: interpolated});
 
@@ -270,11 +278,10 @@ worker.on("message", (msg) => {
         case "botFell": {
             const oldId = msg.playerId;
             if (!bots.has(oldId)) break;
-            
-            // Extract slot number from bot ID (e.g., "bot-0" -> 0)
+
             const slotMatch = oldId.match(/^bot-(\d+)$/);
             const slot = slotMatch ? parseInt(slotMatch[1], 10) : null;
-            
+
             bots.delete(oldId);
             playerPositions.delete(oldId);
             for (const map of viewerLastY.values()) map.delete(oldId);
@@ -284,8 +291,10 @@ worker.on("message", (msg) => {
                 }
             }
             // Respawn in the same slot to maintain name consistency
-            spawnBot(slot);
-            debugLog(`[WS SERVER] Bot fell, respawned in slot ${slot}: ${oldId}`);
+            const fallenBot = bots.get(oldId);
+            const fallenName = fallenBot?.name || oldId;
+            spawnBot(slot, fallenName);
+            debugLog(`[WS SERVER] Bot fell, respawned in slot ${slot}: ${oldId} (was ${fallenName})`);
             break;
         }
         default:
@@ -311,6 +320,7 @@ wss.on("connection", (ws) => {
         lastSeen: Date.now(),
         sequenceTracker: 0,
         skin: "egg", // Default skin is "egg" (first in registry)
+        username: null, // Will be set when client sends pos message
     });
 
     debugLog(`[WS SERVER] Client connected: ${playerId}`);
@@ -319,6 +329,7 @@ wss.on("connection", (ws) => {
     ws.send(encode({type: "welcome", playerId}), {binary: true});
 
     // Tell worker to create a physics body for this player with default skin
+    // Username will be sent later via pos message
     worker.postMessage({
         type: "addPlayer",
         playerId,
@@ -362,9 +373,18 @@ wss.on("connection", (ws) => {
                 }
 
                 case "pos": {
-                    // Legacy position handler (teleport) - also used for initial skin on connect
+                    // Legacy position handler (teleport) - also used for initial skin/username on connect
                     if (msg.skin) {
                         client.skin = msg.skin;
+                    }
+                    if (msg.username) {
+                        client.username = msg.username;
+                        // Forward username to physics worker
+                        worker.postMessage({
+                            type: "setUsername",
+                            playerId,
+                            username: msg.username,
+                        });
                     }
                     if (msg.pos && msg.force) {
                         worker.postMessage({
@@ -382,6 +402,7 @@ wss.on("connection", (ws) => {
                     worker.postMessage({
                         type: "addBot",
                         playerId: msg.playerId || `bot-${Date.now()}`,
+                        name: msg.name,
                     });
                     break;
                 }
@@ -658,7 +679,10 @@ for (let i = 0; i < BOT_COUNT; i++) spawnBot();
 // --- POWER-UP SPAWN LOOP ---
 startSpawnLoop(broadcastToClients);
 
-// --- BOT AI LOOP (10Hz decision rate) ---
+// Track how many bots have received their initial position
+let botsPositionInitialized = 0;
+
+// --- BOT AI LOOP (60Hz, matches physics tick rate) ---
 let botTick = 0;
 // --- TEMP BOT LOCATION DIAGNOSTIC ---
 let lastBotPosLogAt = 0;
@@ -667,7 +691,18 @@ setInterval(() => {
     botTick++;
     const now = Date.now();
 
+    // Wait for all bots to receive their initial position before running AI
+    if (botsPositionInitialized < BOT_COUNT) {
+        return;
+    }
+
     for (const [botId, bot] of bots) {
+        // Skip bots without valid position (shouldn't happen after init)
+        if (!bot.pos) {
+            debugLog("bot", "[BOT AI] %s (%s) has no position, skipping", botId, bot.name);
+            continue;
+        }
+
         // Find nearest human player (exclude bots).
         let nearestPlayer = null;
         let nearestDist = Infinity;
@@ -675,7 +710,6 @@ setInterval(() => {
 
         for (const [pid, pos] of playerPositions) {
             if (!pid || pid.startsWith("bot-")) continue; // skip bots
-            if (!bot.pos) continue;
             const dx = pos.x - bot.pos.x;
             const dz = pos.z - bot.pos.z;
             const dist = Math.hypot(dx, dz);
@@ -737,9 +771,10 @@ setInterval(() => {
             const toPowerUpX = dx / (dist || 1);
             const toPowerUpZ = dz / (dist || 1);
             const dot = forwardX * toPowerUpX + forwardZ * toPowerUpZ;
-            if (dot > BOT_POWERUP_CONE_COS && dist < 50 && dist < nearestPowerUpDist) { // 60° cone, 50m range
+            if (dot > BOT_POWERUP_CONE_COS && dist < 50 && dist < nearestPowerUpDist) {
+                // 60Â° cone, 50m range
                 nearestPowerUpDist = dist;
-                powerUpTarget = { x: pu.position[0], y: pu.position[1], z: pu.position[2], id: pu.id };
+                powerUpTarget = {x: pu.position[0], y: pu.position[1], z: pu.position[2], id: pu.id};
             }
         }
 
@@ -748,9 +783,12 @@ setInterval(() => {
             lastBotPosLogAt = now;
             debugLog(
                 "bot",
-                "[BOT SERVER POS] %s pos=%o nearestDist=%s",
+                "[BOT SERVER POS] %s (%s) pos=(%.1f, %.1f, %.1f) nearestDist=%s",
                 botId,
-                bot.pos,
+                bot.name,
+                bot.pos?.x ?? 0,
+                bot.pos?.y ?? 0,
+                bot.pos?.z ?? 0,
                 Number.isFinite(nearestDist) ? nearestDist.toFixed(1) : "n/a"
             );
         }
@@ -775,13 +813,14 @@ setInterval(() => {
             targetPos,
             camRot: bot.camRot || 0,
             debugLabel: botId,
+            personality: bot.mind.personality,
         });
         // Brain decides slide/jump; edge avoidance stays inside computeBotSteering.
         steering.input.slide = !!decision.wantSlide;
         steering.input.jump = !!decision.wantJump;
         bot.camRot = steering.camRot;
 
-        // Handle bot power-up collection — server-authoritative.
+        // Handle bot power-up collection â€” server-authoritative.
         if (decision.collectPowerUpId && bot.pos) {
             const powerUpId = decision.collectPowerUpId;
             const target = getActivePowerUps().find((pu) => pu.id === powerUpId);
@@ -823,17 +862,16 @@ setInterval(() => {
     if (now - lastBotModeLogAt > 1000) {
         lastBotModeLogAt = now;
         const summary = [...bots.values()]
-            .map((b) => {
-                const style = b.mind.evadeStyle ? `/${b.mind.evadeStyle}` : "";
-                const dist = Number.isFinite(b.lastDist) ? b.lastDist.toFixed(1) : "n/a";
-                return `${b.name}:${b.mind.mode}${style}@${dist}`;
-            })
-            .join(", ");
+        .map((b) => {
+            const style = b.mind.evadeStyle ? `/${b.mind.evadeStyle}` : "";
+            const dist = Number.isFinite(b.lastDist) ? b.lastDist.toFixed(1) : "n/a";
+            return `${b.name}:${b.mind.mode}${style}@${dist}`;
+        })
+        .join(", ");
         debugLog("bot", "[BOT MODE] %s", summary);
     }
     // --- END TEMP BOT MODE DIAGNOSTIC ---
-}, 1000 / 10); // 10Hz = 100ms
-
+}, 1000 / 60); // 60Hz = ~16.67ms (matches physics tick rate)
 
 wss.on("listening", () => {
     debugLog("[WS SERVER] WebSocket binary server listening on port 9208");

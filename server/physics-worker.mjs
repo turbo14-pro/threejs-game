@@ -16,7 +16,10 @@ await RAPIER.init();
 // Physics constants
 const gravity = {x: 0.0, y: -90.81, z: 0.0};
 const world = new RAPIER.World(gravity);
-world.timestep = 1 / 30; // 30Hz simulation (matching client/server Rapier timestep)
+world.timestep = 1 / 60; // 60Hz simulation (doubled from 30Hz for smoother physics)
+
+// Create event queue for contact events (Rapier 0.13+ API)
+const eventQueue = new RAPIER.EventQueue(true);
 
 // Add floor body to prevent players falling through
 const floorBodyDesc = RAPIER.RigidBodyDesc.fixed().setTranslation(0, -1, 0);
@@ -226,10 +229,11 @@ parentPort.on("message", (msg) => {
             .lockRotations();
             const body = world.createRigidBody(bodyDesc);
             const colliderDesc = RAPIER.ColliderDesc.capsule(1.5, 1).setFriction(0).setRestitution(0);
-            world.createCollider(colliderDesc, body);
+            const collider = world.createCollider(colliderDesc, body);
             players.set(playerId, {
                 id: playerId, // FIX: Set id property so snapshot includes it
                 body,
+                collider, // Store collider reference for collision detection
                 inputBuffer: new Map(),
                 lastProcessedSequenceId: -1,
                 lastJumpTick: -1,
@@ -245,13 +249,18 @@ parentPort.on("message", (msg) => {
                 jumpCount: 0, // Track jump count for double jump support
                 isBot: false, // Track if this is a bot
                 powerUp: null, // { category, rarity } active power-up
+                username: null, // Will be set when client sends pos message
+                // Collision tracking for impact resolution
+                lastContactTime: 0,
+                lastContactNormal: {x: 0, z: 0},
+                lastContactImpulse: 0,
             });
             debugLog(`[WORKER] Player added to map: ${playerId}, total players: ${players.size}`);
             break;
         }
 
         case "addBot": {
-            const {playerId, spawn} = msg;
+            const {playerId, spawn, name} = msg;
             const [sx, sy, sz] = resolveBotSpawn(spawn);
             const bodyDesc = RAPIER.RigidBodyDesc.dynamic()
             .setTranslation(sx, sy, sz)
@@ -259,11 +268,15 @@ parentPort.on("message", (msg) => {
             .setAdditionalMass(1.0)
             .lockRotations();
             const body = world.createRigidBody(bodyDesc);
+            // Capsule: halfHeight=1.5, radius=1. Bottom at pos.y - 2.5.
+            // Visual model center should be at capsule center (pos.y).
+            // When standing on floor (y=0), capsule bottom at y=0, center at y=2.5.
             const colliderDesc = RAPIER.ColliderDesc.capsule(1.5, 1).setFriction(0).setRestitution(0);
-            world.createCollider(colliderDesc, body);
+            const collider = world.createCollider(colliderDesc, body);
             players.set(playerId, {
                 id: playerId, // FIX: Set id property so snapshot includes it
                 body,
+                collider, // Store collider reference for collision detection
                 inputBuffer: new Map(),
                 lastProcessedSequenceId: -1,
                 lastJumpTick: -1,
@@ -281,7 +294,13 @@ parentPort.on("message", (msg) => {
                 botTargetId: null, // Target player ID
                 botLastDecisionTick: 0, // Last tick we made a decision
                 powerUp: null, // { category, rarity } active power-up
+                name: name || playerId, // Bot name for display
+                // Collision tracking for impact resolution
+                lastContactTime: 0,
+                lastContactNormal: {x: 0, z: 0},
+                lastContactImpulse: 0,
             });
+            debugLog(`[WORKER] Bot added: ${playerId} (${name})`);
             break;
         }
 
@@ -293,6 +312,18 @@ parentPort.on("message", (msg) => {
             body.setTranslation({x: pos[0], y: pos[1], z: pos[2]}, true);
             if (force) {
                 body.setLinvel({x: 0, y: 0, z: 0}, true);
+            }
+            break;
+        }
+
+        case "setUsername": {
+            const {playerId, username} = msg;
+            const p = players.get(playerId);
+            if (p) {
+                p.username = username;
+                debugLog("multiplayer", "[WORKER] Set username for", playerId, ":", username);
+            } else {
+                debugLog("multiplayer", "[WORKER] Set username failed - player not found:", playerId);
             }
             break;
         }
@@ -535,7 +566,7 @@ parentPort.on("message", (msg) => {
 
 // --- PHYSICS SIMULATION LOOP (30Hz) ---
 let serverTick = 0;
-const SIMULATION_RATE = 1000 / 30; // 30Hz
+const SIMULATION_RATE = 1000 / 60; // 60Hz simulation (doubled from 30Hz)
 
 function simulate() {
     serverTick++;
@@ -600,7 +631,7 @@ function simulate() {
             }
             const canJump =
                 p.jumpRequested &&
-                (!p.lastJumpTick || serverTick - p.lastJumpTick > 10) &&
+                (!p.lastJumpTick || serverTick - p.lastJumpTick > 20) &&
                 (playerIsGrounded || p.jumpCount < maxJumps);
 
             if (canJump) {
@@ -667,7 +698,7 @@ function simulate() {
             const dashPressed = dash && !p.prevDashInput;
             p.prevDashInput = dash;
 
-            if (dashPressed && playerIsGrounded && (!p.lastDashTick || serverTick - p.lastDashTick > 20)) {
+            if (dashPressed && playerIsGrounded && (!p.lastDashTick || serverTick - p.lastDashTick > 40)) {
                 const dashSpeed = getDashSpeed();
                 const rot = Number.isFinite(camRot) ? camRot : 0;
                 // Match computeVelocity sign convention: vx = -sin(rot), vz = -cos(rot) for forward
@@ -708,7 +739,84 @@ function simulate() {
     }
 
     // 2. Step Physics
-    world.step();
+    world.step(eventQueue);
+
+    // 2b. Handle collision events for impact resolution
+    // Process collision events to detect slide impacts and apply knockback
+    eventQueue.drainCollisionEvents((event) => {
+        // Only process contact start events
+        if (event.type !== "start") return;
+
+        const collider1 = event.collider1();
+        const collider2 = event.collider2();
+
+        // Find which players/bots these colliders belong to
+        let entity1 = null,
+            entity2 = null;
+        for (const [id, p] of players) {
+            if (p.collider === collider1 || p.body === collider1) entity1 = {id, ...p};
+            if (p.collider === collider2 || p.body === collider2) entity2 = {id, ...p};
+        }
+        for (const [id, can] of tinCans) {
+            if (can.collider === collider1) entity1 = {id, ...can, isTinCan: true};
+            if (can.collider === collider2) entity2 = {id, ...can, isTinCan: true};
+        }
+
+        // Check if this is a slide impact (one entity sliding, other not)
+        if (entity1 && entity2) {
+            const sliding1 = entity1.sliding === true;
+            const sliding2 = entity2.sliding === true;
+
+            // Only process if exactly one is sliding (slide impact)
+            if (sliding1 !== sliding2) {
+                const attacker = sliding1 ? entity1 : entity2;
+                const victim = sliding1 ? entity2 : entity1;
+
+                // Get contact normal and impulse
+                const contactNormal = event.normal(); // {x, y, z}
+                const impulse = event.impulse() || 1.0;
+
+                // Only apply knockback if horizontal impact is significant
+                const horizontalImpulse = Math.hypot(contactNormal.x, contactNormal.z);
+                if (horizontalImpulse > 0.1) {
+                    // Apply knockback to victim
+                    const knockbackForce = 250 * impulse; // Base force scaled by impulse
+                    const knockDir = {x: contactNormal.x, z: contactNormal.z};
+                    const knockLen = Math.hypot(knockDir.x, knockDir.z);
+                    if (knockLen > 0) {
+                        knockDir.x /= knockLen;
+                        knockDir.z /= knockLen;
+                    }
+
+                    // Apply to victim's body
+                    if (victim.body && victim.body.setLinvel) {
+                        const currentVel = victim.body.linvel();
+                        const knockVx = knockDir.x * knockbackForce;
+                        const knockVz = knockDir.z * knockbackForce;
+                        victim.body.setLinvel(
+                            {
+                                x: knockVx,
+                                y: currentVel.y + 15, // Upward pop
+                                z: knockVz,
+                            },
+                            true
+                        );
+                    }
+
+                    // Notify main thread for visual effects
+                    const contactPoint = event.contactPoint();
+                    parentPort.postMessage({
+                        type: "impact",
+                        attackerId: attacker.id,
+                        victimId: victim.id,
+                        position: [contactPoint.x, contactPoint.y, contactPoint.z],
+                        normal: [contactNormal.x, contactNormal.y, contactNormal.z],
+                        impulse,
+                    });
+                }
+            }
+        }
+    });
 
     // 3. Simulate TinCans
     for (const [tinCanId, can] of tinCans) {
@@ -736,7 +844,7 @@ function simulate() {
         world.removeRigidBody(p.body);
         players.delete(p.id);
         parentPort.postMessage({type: "botFell", playerId: p.id});
-        debugLog(`[WORKER] Bot fell and was removed: ${p.id}`);
+        debugLog(`[WORKER] Bot fell and was removed: ${p.id} (${p.name})`);
     }
 
     // 3. Build snapshot — ALWAYS broadcast all players (heartbeat) so clients
@@ -748,7 +856,7 @@ function simulate() {
         const rot = p.facingRot || p.camRot || 0; // Use client character facing for remote display
         const groundY = getGroundY(pos, obstacles);
 
-        playerList.push({
+        const playerData = {
             id: p.id,
             pos: [
                 Number.isFinite(pos.x) ? pos.x : 0,
@@ -768,7 +876,11 @@ function simulate() {
             groundY: Number.isFinite(groundY) ? groundY : -1,
             sliding: !!p.sliding,
             powerUp: normalizePowerUp(p.powerUp),
-        });
+            name: p.name, // Bot name for display
+            username: p.username, // Human player username for display
+        };
+
+        playerList.push(playerData);
     }
 
     // Include tinCans in snapshot

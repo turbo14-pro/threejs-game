@@ -47,18 +47,38 @@ export default function EnvironmentSetup() {
     const shadowRadius = shadowConfig.radius;
 
     // Configure texture for equirectangular mapping
-    useEffect(() => {
-        if (texture) {
-            texture.mapping = THREE.EquirectangularReflectionMapping;
-            texture.colorSpace = THREE.SRGBColorSpace;
-            texture.generateMipmaps = true;
-            texture.minFilter = THREE.LinearMipmapLinearFilter;
-            texture.wrapS = THREE.RepeatWrapping;
-            texture.wrapT = THREE.ClampToEdgeWrapping;
-            texture.repeat.set(2, 1);
-            texture.needsUpdate = true;
-        }
-    }, [texture]);
+    const [envTexture, setEnvTexture] = useState(null);
+useEffect(() => {
+    if (texture) {
+        texture.mapping = THREE.EquirectangularReflectionMapping;
+        texture.colorSpace = THREE.SRGBColorSpace;
+        texture.generateMipmaps = true;
+        texture.minFilter = THREE.LinearMipmapLinearFilter;
+        texture.wrapS = THREE.RepeatWrapping;
+        texture.wrapT = THREE.ClampToEdgeWrapping;
+        texture.repeat.set(2, 1);
+        texture.needsUpdate = true;
+    }
+}, [texture]);
+useEffect(() => {
+    if (texture && texture.image) {
+        const img = texture.image;
+        const canvas = document.createElement("canvas");
+        canvas.width = img.width * 2;
+        canvas.height = img.height;
+        const ctx = canvas.getContext("2d");
+        ctx.drawImage(img, 0, 0, img.width, img.height);
+        ctx.drawImage(img, img.width, 0, img.width, img.height);
+        const et = new THREE.CanvasTexture(canvas);
+        et.mapping = THREE.EquirectangularReflectionMapping;
+        et.colorSpace = THREE.SRGBColorSpace;
+        et.needsUpdate = true;
+        setEnvTexture(et);
+    }
+}, [texture]);
+useEffect(() => {
+    if (envTexture) scene.environment = envTexture;
+}, [envTexture, scene]);
 
     useLayoutEffect(() => {
         if (!settings.skybox) {
@@ -112,7 +132,7 @@ export default function EnvironmentSetup() {
             <directionalLight
                 key={settings.shadowQuality}
                 ref={sunLightRef}
-                position={[50, 50, 50]}
+                position={[0, 30, 30]}
                 intensity={3.0}
                 color="#fff5e0"
                 castShadow={shadowsEnabled}
@@ -131,18 +151,12 @@ export default function EnvironmentSetup() {
             {/* Keeps the sun rigged to the player every frame */}
             <LightFollower lightRef={sunLightRef} />
 
-            <directionalLight
-                position={[-150, 200, -300]}
-                intensity={0}
-                color="#8ab4ff" // Cool sky fill (~8000K)
-            />
-
             {/* Skybox background — only visible when enabled */}
-            {settings.skybox && texture && (
+            {settings.skybox && envTexture && (
                 <mesh position={[0, 150, 0]} scale={[1, 0.5, 1]}>
                     <sphereGeometry args={[900, 64, 32]} />
                     <meshBasicMaterial
-                        map={texture}
+                        map={envTexture}
                         side={THREE.BackSide}
                         toneMapped={false}
                         depthWrite={true}

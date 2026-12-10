@@ -8,7 +8,7 @@ import LatencyGraph from "./LatencyGraph.jsx";
 import {PowerUpHUD} from "./PowerUpHUD.jsx";
 import {PowerUpNotification} from "./PowerUpNotification.jsx";
 import GlassSurface from "./GlassSurface";
-import {Play, Settings, RotateCcw, LogOut} from "lucide-react";
+import {Play, Settings, RotateCcw, LogOut, User} from "lucide-react";
 import {requestGamePointerLock} from "../../utils/gameCanvas.js";
 import "./Menu.css";
 
@@ -19,6 +19,7 @@ export default function HUD() {
     const powerUp = useGameStore((state) => state.powerUp);
     const rippleDebug = useGameStore((state) => state.debugRipple);
     const settings = useGameStore((state) => state.settings);
+    const username = useGameStore((state) => state.player.username);
 
     const [isPaused, setIsPaused] = useState(false);
     const [showOptions, setShowOptions] = useState(false);
@@ -169,6 +170,14 @@ export default function HUD() {
                             </div>
                         )}
                     </div>
+                </div>
+            )}
+
+            {/* Username Display (Top Left) */}
+            {!isPaused && username && (
+                <div className="hud-username">
+                    <User size={16} strokeWidth={2} />
+                    <span>{username}</span>
                 </div>
             )}
 
