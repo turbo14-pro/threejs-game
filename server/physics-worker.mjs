@@ -60,6 +60,7 @@ const MAX_TIN_CANS = 20;
 // Initialize TinCans with deterministic seed
 // Matching Arena.jsx placement logic for consistent multiplayer spawning
 // seed: integer seed for deterministic random placement
+// eslint-disable-next-line no-unused-vars -- called via worker message handler
 function initializeTinCans(seed) {
     debugLog(`[WORKER] Initializing TinCans with seed ${seed}`);
 
@@ -72,7 +73,6 @@ function initializeTinCans(seed) {
         };
     };
 
-    const rand = random(seed);
     const orientations = [
         [0, 0, 0],
         [Math.PI / 2, 0, 0],
@@ -443,7 +443,6 @@ parentPort.on("message", (msg) => {
                 };
             };
 
-            const rand = random(seed || 43);
             const orientations = [
                 [0, 0, 0],
                 [Math.PI / 2, 0, 0],
@@ -997,7 +996,7 @@ function simulate() {
 
     // Include tinCans in snapshot
     const tinCanList = [];
-    for (const [tinCanId, can] of tinCans) {
+    for (const [, can] of tinCans) {
         tinCanList.push({
             id: can.id,
             pos: [

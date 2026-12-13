@@ -17,6 +17,7 @@ import {
 } from "../../config/playerConfig";
 import {setLocalPlayerWorldPos, setLocalPlayerWorldVel} from "../World/items/PowerUpCoin.jsx";
 import {damageBot, applyBotKnockback, getBotVelocity} from "./botRegistry.js";
+import {BOT_COMBAT} from "./BotAI.jsx";
 import {
     computeVelocity,
     applyJump,

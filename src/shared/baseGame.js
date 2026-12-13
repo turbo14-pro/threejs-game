@@ -13,6 +13,7 @@
  * - Input sanitization helpers
  * - Common constants and configuration
  */
+import * as THREE from "three";
 
 export const PLAYER_CAPSULE_HALF_HEIGHT = 1.5;
 export const PLAYER_CAPSULE_RADIUS = 1;

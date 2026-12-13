@@ -1,4 +1,4 @@
-import React from "react";
+import React, {useEffect, useMemo} from "react";
 import {Canvas, useThree} from "@react-three/fiber";
 import * as THREE from "three";
 import {KeyboardControls} from "@react-three/drei";
@@ -6,7 +6,7 @@ import MainMenu from "./components/UI/MainMenu.jsx";
 import HUD from "./components/UI/HUD.jsx";
 import NetworkStatus from "./components/UI/NetworkStatus.jsx";
 import NowPlaying from "./components/UI/NowPlaying.jsx";
-import {useGameStore} from "./store/useGameStore.js";
+import {useGameStore, getShadowMapType} from "./store/useGameStore.js";
 import {useNetworking} from "./hooks/useNetworking.js";
 
 function ShadowUpdater() {

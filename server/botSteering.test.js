@@ -81,11 +81,11 @@ describe("computeBotSteering — single rotation field for bots", () => {
             targetPos: {x: 10, y: 2.5, z: 0},
             rotation: 0,
         });
-        
+
         // Should have single rotation field (movement direction)
         expect(result).toHaveProperty("rotation");
         expect(typeof result.rotation).toBe("number");
-        
+
         // Should NOT have camRot/facingRot split for bots
         expect(result).not.toHaveProperty("camRot");
         expect(result).not.toHaveProperty("facingRot");
@@ -97,7 +97,7 @@ describe("computeBotSteering — single rotation field for bots", () => {
             targetPos: {x: 10, y: 2.5, z: 0}, // Target at +X
             rotation: 0,
         });
-        
+
         // Movement toward +X means rotation should be PI/2 (world movement direction)
         // rotation = atan2(dx, dz) = atan2(10, 0) = PI/2
         expect(result.rotation).toBeCloseTo(Math.PI / 2, 3);
