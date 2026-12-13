@@ -556,7 +556,7 @@ parentPort.on("message", (msg) => {
         }
 
         case "input": {
-            const {playerId, input, camRot, tick, sequenceId} = msg;
+            const {playerId, input, rotation, tick, sequenceId} = msg;
             const p = players.get(playerId);
             if (!p) return;
 
@@ -570,18 +570,17 @@ parentPort.on("message", (msg) => {
 
             // Buffer input by client tick
             if (!p.inputBuffer) p.inputBuffer = new Map();
-            p.inputBuffer.set(tick, {input, camRot, facingRot: msg.facingRot, skin: msg.skin || p.skin});
+            p.inputBuffer.set(tick, {input, rotation, skin: msg.skin || p.skin});
             if (p.inputBuffer.size > 120) {
                 const oldestTick = Math.min(...p.inputBuffer.keys());
                 p.inputBuffer.delete(oldestTick);
             }
 
             // Update current input (fallback)
-            p.input = {input, camRot, facingRot: msg.facingRot, skin: msg.skin || p.skin};
+            p.input = {input, rotation, skin: msg.skin || p.skin};
             p.tick = tick;
             p.skin = msg.skin || p.skin;
-            p.camRot = Number.isFinite(camRot) ? camRot : 0;
-            p.facingRot = Number.isFinite(msg.facingRot) ? msg.facingRot : 0;
+            p.rotation = Number.isFinite(rotation) ? rotation : 0;
             break;
         }
     }
@@ -620,7 +619,7 @@ function simulate() {
 
         if (inputData) {
             const {w, a, s, d, jump, walk, dash, slide} = inputData.input;
-            const camRot = inputData.camRot || p.camRot || 0;
+            const rotation = inputData.rotation || p.rotation || 0;
 
             const currentVel = p.body.linvel();
             const currentPos = p.body.translation();
@@ -722,19 +721,19 @@ function simulate() {
             if (p.isBot) {
                 const vel = p.body.linvel();
                 const botIsGrounded = playerIsGrounded; // Already computed above
-                
+
                 // Reset jump count when grounded
                 if (botIsGrounded && p.jumpPhase === "none") {
                     p.jumpCount = 0;
                 }
-                
+
                 // Detect jump launch: was grounded, now moving up
                 if (p.jumpPhase === "none" && !botIsGrounded && vel.y > 0.1) {
                     p.jumpPhase = "launch";
                     p.jumpPhaseTick = serverTick;
                     p.jumpCount = 1;
                 }
-                
+
                 // Track jump phase transitions (same as human)
                 if (p.jumpPhase === "launch") {
                     if (serverTick - p.jumpPhaseTick >= JUMP_LAUNCH_TICKS) {
@@ -759,7 +758,7 @@ function simulate() {
 
             if (dashPressed && playerIsGrounded && (!p.lastDashTick || serverTick - p.lastDashTick > 40)) {
                 const dashSpeed = getDashSpeed();
-                const rot = Number.isFinite(camRot) ? camRot : 0;
+                const rot = Number.isFinite(rotation) ? rotation : 0;
                 // Match computeVelocity sign convention: vx = -sin(rot), vz = -cos(rot) for forward
                 const dashVx = -Math.sin(rot) * dashSpeed;
                 const dashVz = -Math.cos(rot) * dashSpeed;
@@ -779,7 +778,7 @@ function simulate() {
             // Apply Slide
             if (slide && playerIsGrounded) {
                 const slideSpeed = getSlideSpeed();
-                const rot = Number.isFinite(camRot) ? camRot : 0;
+                const rot = Number.isFinite(rotation) ? rotation : 0;
                 // Match computeVelocity sign convention: vx = -sin(rot), vz = -cos(rot) for forward
                 const slideVx = -Math.sin(rot) * slideSpeed;
                 const slideVz = -Math.cos(rot) * slideSpeed;
@@ -800,7 +799,7 @@ function simulate() {
             if (!isKnockedBack) {
                 // Calculate target velocity via shared BaseGame
                 const speed = getSpeed(walk) * getSpeedMultiplier(p.powerUp);
-                let {vx, vz} = computeVelocity({w, a, s, d}, camRot, speed);
+                let {vx, vz} = computeVelocity({w, a, s, d}, rotation, speed);
                 p.body.setLinvel({x: vx, y: currentVel.y, z: vz}, true);
             } else {
                 // Under knockback - preserve knockback velocity, only allow Y (gravity/jump) to change
@@ -944,12 +943,12 @@ function simulate() {
             const vel = p.body.linvel();
             const hSpeed = Math.hypot(vel.x, vel.z);
             const playerIsGrounded = p.groundY >= 0 && Math.abs(pos.y - (p.groundY + 2.5)) < 0.5;
-            
+
             // Compute bot anim from physics state (authoritative)
             const isMoving = hSpeed > 0.1 && playerIsGrounded;
             const isSprinting = hSpeed > 5; // Arbitrary threshold for sprint
             const moveDir = "for"; // Bots always move forward in their local space
-            
+
             p.anim = {
                 mv: isMoving,
                 spr: isSprinting,
@@ -966,7 +965,7 @@ function simulate() {
     for (const p of players.values()) {
         const pos = p.body.translation();
         const vel = p.body.linvel();
-        const rot = Number.isFinite(p.facingRot) ? p.facingRot : Number.isFinite(p.camRot) ? p.camRot : 0; // Use client character facing for remote display
+        const rot = Number.isFinite(p.rotation) ? p.rotation : 0; // Use single rotation field
         const groundY = getGroundY(pos, obstacles);
 
         const playerData = {

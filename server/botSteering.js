@@ -128,17 +128,18 @@ export function computeObstacleAvoidance(
 }
 
 /**
- * Computes bot input + camera rotation to approach targetPos while steering
+ * Computes bot input + rotation to approach targetPos while steering
  * away from table edges, other bots, and obstacles. Snaps heading directly (no slow smoothing) to avoid
  * the initial 180° flee; client interpolation smooths the visuals.
  *
- * Coordinate system: Worker forward for camRot θ is (-sinθ, -cosθ).
- * To move toward world direction (dx, dz), we need camRot = atan2(-dx, -dz).
+ * Coordinate system: Worker forward for rotation θ is (-sinθ, -cosθ).
+ * To move toward world direction (dx, dz), we need rotation = atan2(-dx, -dz).
+ * Returns single 'rotation' field (world movement direction) instead of camRot/facingRot split.
  */
 export function computeBotSteering({
     botPos,
     targetPos,
-    camRot = 0,
+    rotation = 0, // Single rotation field (world movement direction)
     tableMin = BOT_TABLE_MIN,
     tableMax = BOT_TABLE_MAX,
     margin = BOT_TABLE_MARGIN,
@@ -154,8 +155,7 @@ export function computeBotSteering({
 } = {}) {
     const input = {w: true, a: false, s: false, d: false, jump: false, walk: false, dash: false, slide: false};
     let nearestDist = Infinity;
-    let facingRot = 0;
-    if (!botPos) return {camRot, facingRot, input, nearestDist};
+    if (!botPos) return {rotation, input, nearestDist};
 
     if (targetPos) {
         const dx = targetPos.x - botPos.x;
@@ -200,10 +200,9 @@ export function computeBotSteering({
         if (moveLen > 1e-6) {
             const normX = moveX / moveLen;
             const normZ = moveZ / moveLen;
-            // Worker forward for camRot θ is (-sinθ, -cosθ); invert the desired direction.
-            camRot = Math.atan2(-normX, -normZ);
-            // facingRot is the actual world movement direction (for model alignment)
-            facingRot = Math.atan2(normX, normZ);
+            // Worker forward for rotation θ is (-sinθ, -cosθ); invert the desired direction.
+            // rotation is the world movement direction (facingRot)
+            rotation = Math.atan2(normX, normZ);
         }
         if (nearestDist < 15) input.jump = true;
 
@@ -215,7 +214,7 @@ export function computeBotSteering({
                     1
                 )}) target=(${targetPos.x.toFixed(1)},${targetPos.z.toFixed(1)}) dx=${dx.toFixed(1)} dz=${dz.toFixed(
                     1
-                )} desiredRot=${desiredRot.toFixed(3)} camRot=${camRot.toFixed(3)} avoid=(${avoidX.toFixed(
+                )} desiredRot=${desiredRot.toFixed(3)} rotation=${rotation.toFixed(3)} avoid=(${avoidX.toFixed(
                     2
                 )},${avoidZ.toFixed(2)}) strength=${avoidStrength.toFixed(2)} sep=(${sepX.toFixed(2)},${sepZ.toFixed(
                     2
@@ -233,10 +232,9 @@ export function computeBotSteering({
             const moveZ = avoidZ * avoidStrength + sepZ + obsZ;
             const len = Math.hypot(moveX, moveZ);
             if (len > 1e-6) {
-                camRot = Math.atan2(-moveX / len, -moveZ / len);
-                facingRot = Math.atan2(moveX / len, moveZ / len);
+                rotation = Math.atan2(moveX / len, moveZ / len);
             }
         }
     }
-    return {camRot, facingRot, input, nearestDist};
+    return {rotation, input, nearestDist};
 }
