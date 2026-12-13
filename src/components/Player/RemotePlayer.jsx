@@ -5,11 +5,12 @@ import {RigidBody, CapsuleCollider} from "@react-three/rapier";
 import {Billboard, Text} from "@react-three/drei";
 import PlayerModel from "./PlayerModel.jsx";
 import {debugLog} from "../../utils/debugLog.js";
+import {INTERPOLATION_TICK_OFFSET} from "../../../server/config/botConfig.js";
 
 /**
  * THE REMOTE PLAYER
  * Renders other players' characters and smooths their movement.
- * Uses 50ms jitter buffer with 3 snapshots for LAN optimization.
+ * Uses tick-based interpolation with INTERPOLATION_TICK_OFFSET buffer for smooth rendering.
  *
  * Data format expected from server snapshot:
  *   data.pos     : [x, y, z] position array
@@ -31,7 +32,8 @@ export default function RemotePlayer({data}) {
     const lastVel = useMemo(() => new THREE.Vector3(), []);
     const lastPacketTime = useRef(0);
     const lastBotLocLogRef = useRef(0); // TEMP BOT LOCATION DIAGNOSTIC
-    const interpolationDelay = 16.67;
+    // Tick-based interpolation: target latestServerTick - INTERPOLATION_TICK_OFFSET
+    // Physics runs at 60Hz (16.67ms/tick), so 3 ticks = ~50ms buffer
 
     // Normalize data from server to ensure consistent shape
     const normalizedData = useMemo(() => {
@@ -121,8 +123,10 @@ export default function RemotePlayer({data}) {
     useFrame((_state, _delta) => {
         if (!groupRef.current || !normalizedData || buffer.current.length === 0) return;
 
-        // 2. INTERPOLATION: Find the right spot in the past (16.67ms delay for LAN at 60Hz)
-        const targetTime = Date.now() - interpolationDelay;
+        // 2. TICK-BASED INTERPOLATION: Find the right spot by serverTick
+        // Target: latestServerTick - INTERPOLATION_TICK_OFFSET (3 ticks = ~50ms at 60Hz)
+        const latestServerTick = buffer.current[buffer.current.length - 1].serverTick;
+        const targetTick = latestServerTick - INTERPOLATION_TICK_OFFSET;
 
         // Check if packets are stalled (no new data within 100ms)
         const timeSinceLastPacket = Date.now() - lastPacketTime.current;
@@ -131,15 +135,15 @@ export default function RemotePlayer({data}) {
         if (buffer.current.length >= 2) {
             let i = 0;
             for (; i < buffer.current.length - 1; i++) {
-                if (buffer.current[i + 1].t > targetTime) break;
+                if (buffer.current[i + 1].serverTick > targetTick) break;
             }
 
             const p0 = buffer.current[i];
             const p1 = buffer.current[i + 1];
 
-            if (p0 && p1 && p0.t !== p1.t) {
-                const denom = p1.t - p0.t;
-                const rawFraction = Number.isFinite(denom) && denom !== 0 ? (targetTime - p0.t) / denom : 0;
+            if (p0 && p1 && p0.serverTick !== p1.serverTick) {
+                const denom = p1.serverTick - p0.serverTick;
+                const rawFraction = Number.isFinite(denom) && denom !== 0 ? (targetTick - p0.serverTick) / denom : 0;
                 const fraction = THREE.MathUtils.clamp(Number.isFinite(rawFraction) ? rawFraction : 0, 0, 1);
                 targetPos.lerpVectors(p0.pos, p1.pos, fraction);
 
