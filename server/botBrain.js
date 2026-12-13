@@ -332,16 +332,23 @@ function enterAttack(mind, now) {
     mind.evadeStyle = null;
 }
 
-function resolveAttack(mind, botPos, target, now, rng) {
+function resolveAttack(mind, botPos, target, now, rng, velocity = {x: 0, y: 0, z: 0}) {
     const dist = distanceBetween(botPos, target);
     let wantSlide = false;
     let wantJump = false;
 
+    // Calculate horizontal speed for velocity-aware decisions
+    const hSpeed = Math.hypot(velocity.x, velocity.z);
+
     // Slide tackle with latch/cooldown (mirrors client BotBrain)
     // Latch the slide so it holds through the strike window
+    // Velocity-aware: more likely to slide when moving fast toward target
     if (!mind._sliding) {
         if (dist <= ATTACK_SLIDE_RANGE && now >= mind._nextSlide) {
-            if (rng() < mind.personality.slideChance) {
+            // Velocity-aware slide chance: higher when moving fast
+            const velocityBoost = Math.min(hSpeed / 20, 0.5); // Up to 50% boost at 20+ speed
+            const slideChance = mind.personality.slideChance + velocityBoost;
+            if (rng() < slideChance) {
                 mind._sliding = true;
                 mind._nextSlide = now + SLIDE_COOLDOWN_MS;
                 mind.lastSlideAt = now;
@@ -356,17 +363,23 @@ function resolveAttack(mind, botPos, target, now, rng) {
     }
 
     // Jump when target is above or at close range
+    // Velocity-aware: more likely to jump when moving fast to maintain momentum
     if (dist <= ATTACK_JUMP_RANGE) {
-        wantJump = true;
-        // Track jump phase for animation (mirrors client logic)
-        if (mind.jumpPhase === "none" || mind.jumpPhase === "land") {
-            mind.jumpPhase = "launch";
-            mind.jumpPhaseTick = now;
-            mind.jumpCount = 1;
-        } else if (mind.jumpPhase === "air" && mind.jumpCount < 2) {
-            mind.jumpPhase = "doublejump";
-            mind.jumpPhaseTick = now;
-            mind.jumpCount++;
+        // Velocity-aware jump: higher chance when moving fast
+        const velocityJumpBoost = Math.min(hSpeed / 25, 0.3); // Up to 30% boost at 25+ speed
+        const jumpChance = 0.7 + velocityJumpBoost; // Base 70% + velocity boost
+        if (rng() < jumpChance) {
+            wantJump = true;
+            // Track jump phase for animation (mirrors client logic)
+            if (mind.jumpPhase === "none" || mind.jumpPhase === "land") {
+                mind.jumpPhase = "launch";
+                mind.jumpPhaseTick = now;
+                mind.jumpCount = 1;
+            } else if (mind.jumpPhase === "air" && mind.jumpCount < 2) {
+                mind.jumpPhase = "doublejump";
+                mind.jumpPhaseTick = now;
+                mind.jumpCount++;
+            }
         }
     }
 
@@ -499,7 +512,7 @@ export function decideBotAction({
     const JUMP_LAUNCH_MS = 33; // Match worker's 2 ticks at 60Hz
     const JUMP_LAND_MS = 33; // Match worker's 2 ticks at 60Hz
     const DOUBLE_JUMP_DURATION = 200; // ms
-    
+
     // Convert serverTick to ms if provided (authoritative timebase)
     const authoritativeNow = serverTick !== null ? serverTick * (1000 / 60) : now;
 
@@ -561,7 +574,7 @@ export function decideBotAction({
             enterAttack(mind, now);
         }
         mind.stateUntil = Math.max(mind.stateUntil, now + NEAR_MISS_HOLD_MS);
-        return resolveAttack(mind, botPos, target, now, rng);
+        return resolveAttack(mind, botPos, target, now, rng, velocity);
     }
     mind._nearMissActive = false;
 
@@ -573,7 +586,7 @@ export function decideBotAction({
             else enterEvade(mind, now, rng);
         }
         return mind.mode === MODES.ATTACK
-            ? resolveAttack(mind, botPos, target, now, rng)
+            ? resolveAttack(mind, botPos, target, now, rng, velocity)
             : resolveEvade(mind, botPos, target, now, obstacles, rng, otherBots);
     }
     mind._hitActive = false;
@@ -584,7 +597,7 @@ export function decideBotAction({
             return enterExploreAndResolve(mind, botPos, now, obstacles, rng, otherBots);
         }
         return mind.mode === MODES.ATTACK
-            ? resolveAttack(mind, botPos, target, now, rng)
+            ? resolveAttack(mind, botPos, target, now, rng, velocity)
             : resolveEvade(mind, botPos, target, now, obstacles, rng, otherBots);
     }
 
@@ -609,7 +622,7 @@ export function decideBotAction({
 
     if (wantsAttack) {
         enterAttack(mind, now);
-        return resolveAttack(mind, botPos, target, now, rng);
+        return resolveAttack(mind, botPos, target, now, rng, velocity);
     }
 
     enterEvade(mind, now, rng);

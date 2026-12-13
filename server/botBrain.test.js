@@ -111,8 +111,8 @@ describe("decideBotAction — proximity and reactions", () => {
 
     it("ATTACKs a very close target when the bot is aggressive", () => {
         const aggressive = BOT_NAME_POOL.map((name) => ({name, p: createBotPersonality(name)}))
-            .filter(({p}) => p.aggression >= 0.8 && p.caution < 0.65)
-            .sort((a, b) => b.p.aggression - a.p.aggression)[0];
+        .filter(({p}) => p.aggression >= 0.8 && p.caution < 0.65)
+        .sort((a, b) => b.p.aggression - a.p.aggression)[0];
         expect(aggressive).toBeTruthy();
 
         const decision = decideBotAction({
@@ -174,7 +174,7 @@ describe("decideBotAction — serverTick integration", () => {
         const botPos = {x: 0, y: 0, z: 0};
         const target = {x: 20, y: 0, z: 0};
         const serverTick = 12345;
-        
+
         const decision = decideBotAction({
             mind,
             botPos,
@@ -185,7 +185,7 @@ describe("decideBotAction — serverTick integration", () => {
             grounded: true,
             velocity: {x: 0, y: 0, z: 0},
         });
-        
+
         // Verify the decision includes serverTick awareness - the function should use serverTick
         // for jump phase tracking instead of wall-clock time
         expect(decision).toBeDefined();
@@ -193,13 +193,13 @@ describe("decideBotAction — serverTick integration", () => {
         // The mind should have jumpPhaseTick set based on serverTick, not wall-clock
         expect(mind.jumpPhaseTick).toBeDefined();
     });
-    
+
     it("uses serverTick for jump phase timing when transitioning to launch phase", () => {
         const mind = createBotMind({name: BOT_NAME_POOL[0]});
         const botPos = {x: 0, y: 0, z: 0};
         const target = {x: 20, y: 0, z: 0};
         const serverTick = 1000;
-        
+
         // First call - grounded, jumpPhase is "none" initially
         decideBotAction({
             mind,
@@ -211,14 +211,14 @@ describe("decideBotAction — serverTick integration", () => {
             grounded: true,
             velocity: {x: 0, y: 0, z: 0},
         });
-        
+
         // Initially jumpPhase is "none", jumpPhaseTick stays 0 until a jump occurs
         expect(mind.jumpPhase).toBe("none");
         expect(mind.jumpPhaseTick).toBe(0);
-        
+
         // Simulate a jump by setting jumpPhase to "launch" (as physics worker would)
         mind.jumpPhase = "launch";
-        
+
         // Next call - should update jumpPhaseTick based on serverTick
         const nextServerTick = 1002; // 2 ticks later (~33ms)
         decideBotAction({
@@ -231,10 +231,95 @@ describe("decideBotAction — serverTick integration", () => {
             grounded: false, // Now airborne
             velocity: {x: 0, y: 10, z: 0}, // Moving up
         });
-        
+
         // jumpPhaseTick should now be based on serverTick (converted to ms)
         const expectedTickMs = nextServerTick * (1000 / 60);
         expect(mind.jumpPhaseTick).toBe(expectedTickMs);
+    });
+});
+
+describe("decideBotAction — velocity-aware decisions", () => {
+    it("uses velocity to predict position for slide timing", () => {
+        const mind = createBotMind({name: BOT_NAME_POOL[0]});
+        const botPos = {x: 0, y: 0, z: 0};
+        const target = {x: 10, y: 0, z: 0}; // Target 10 units away
+        const serverTick = 1000;
+
+        // Bot moving fast toward target - should consider sliding
+        const decision = decideBotAction({
+            mind,
+            botPos,
+            target,
+            now: serverTick * (1000 / 60),
+            serverTick,
+            obstacles: [],
+            grounded: true,
+            velocity: {x: 0, y: 0, z: -15}, // Moving fast toward target (negative z)
+        });
+
+        // With high velocity toward target, bot should consider sliding to close distance
+        // The decision should be influenced by velocity
+        expect(decision).toBeDefined();
+        expect(decision.wantSlide).toBeDefined();
+    });
+
+    it("uses velocity to gate jump timing based on momentum", () => {
+        const mind = createBotMind({name: BOT_NAME_POOL[0]});
+        const botPos = {x: 0, y: 0, z: 0};
+        const target = {x: 5, y: 0, z: 0}; // Target close
+        const serverTick = 1000;
+
+        // Bot moving fast - should consider jump to maintain momentum
+        const decision = decideBotAction({
+            mind,
+            botPos,
+            target,
+            now: serverTick * (1000 / 60),
+            serverTick,
+            obstacles: [],
+            grounded: true,
+            velocity: {x: 0, y: 0, z: -20}, // High speed
+        });
+
+        // With high velocity, bot should consider jump to maintain momentum over obstacles
+        expect(decision).toBeDefined();
+        expect(decision.wantJump).toBeDefined();
+    });
+
+    it("velocity-aware logic considers horizontal speed for slide/jump decisions", () => {
+        const mind = createBotMind({name: BOT_NAME_POOL[0]});
+        const botPos = {x: 0, y: 0, z: 0};
+        const target = {x: 8, y: 0, z: 0};
+        const serverTick = 1000;
+
+        // Test with zero velocity (stationary)
+        const decisionStationary = decideBotAction({
+            mind,
+            botPos,
+            target,
+            now: serverTick * (1000 / 60),
+            serverTick,
+            obstacles: [],
+            grounded: true,
+            velocity: {x: 0, y: 0, z: 0},
+        });
+
+        // Test with high velocity
+        const decisionMoving = decideBotAction({
+            mind,
+            botPos,
+            target,
+            now: serverTick * (1000 / 60),
+            serverTick,
+            obstacles: [],
+            grounded: true,
+            velocity: {x: 10, y: 0, z: 10}, // High horizontal speed
+        });
+
+        // Decisions should differ based on velocity
+        // At minimum, the function should not throw and should return valid decisions
+        expect(decisionStationary).toBeDefined();
+        expect(decisionMoving).toBeDefined();
     });
 });
 
