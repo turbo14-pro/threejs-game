@@ -197,11 +197,16 @@ export function PowerUpCoin({spawnPosition = [0, 50, 0], category = "speed", rar
             // Fix 3: Reduced throttle from 0.5s to 0.1s for faster retry on rejection
             const withinReach = distSq < collectDistSq;
             const throttleElapsed = state.clock.elapsedTime - lastCollectRequestRef.current >= 0.1;
-            
+
             if (withinReach) {
-                debugLog("powerup", `[CLIENT] Coin ${coinIdRef.current} within reach: dist=${Math.sqrt(distSq).toFixed(2)}, threshold=${COLLECT_DISTANCE}, throttleElapsed=${throttleElapsed}`);
+                debugLog(
+                    "powerup",
+                    `[CLIENT] Coin ${coinIdRef.current} within reach: dist=${Math.sqrt(distSq).toFixed(
+                        2
+                    )}, threshold=${COLLECT_DISTANCE}, throttleElapsed=${throttleElapsed}`
+                );
             }
-            
+
             if (withinReach && throttleElapsed) {
                 lastCollectRequestRef.current = state.clock.elapsedTime;
                 debugLog("powerup", `[CLIENT] Coin ${coinIdRef.current} sending collectPowerUp request`);

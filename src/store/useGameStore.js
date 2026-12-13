@@ -125,9 +125,11 @@ export const useGameStore = create(
                 // Use deterministic seed (0x12345678) to match server's botNameSeed
                 // Bot names are persisted across respawns so the same bot keeps its name
                 botNames: new Map(
-                    buildBotRoster({count: DEFAULT_BOT_COUNT, difficulty: DEFAULT_BOT_DIFFICULTY, seed: 0x12345678}).map(
-                        (b) => [b.id, b.name]
-                    )
+                    buildBotRoster({
+                        count: DEFAULT_BOT_COUNT,
+                        difficulty: DEFAULT_BOT_DIFFICULTY,
+                        seed: 0x12345678,
+                    }).map((b) => [b.id, b.name])
                 ),
                 bots: buildBotRoster({count: DEFAULT_BOT_COUNT, difficulty: DEFAULT_BOT_DIFFICULTY, seed: 0x12345678}),
                 botCount: DEFAULT_BOT_COUNT, // always 3
@@ -445,12 +447,20 @@ export const useGameStore = create(
                 setBotCount: () =>
                     set(() => ({
                         botCount: DEFAULT_BOT_COUNT,
-                        bots: buildBotRoster({count: DEFAULT_BOT_COUNT, difficulty: DEFAULT_BOT_DIFFICULTY, seed: 0x12345678}),
+                        bots: buildBotRoster({
+                            count: DEFAULT_BOT_COUNT,
+                            difficulty: DEFAULT_BOT_DIFFICULTY,
+                            seed: 0x12345678,
+                        }),
                     })),
                 setBotDifficulty: () =>
                     set(() => ({
                         botDifficulty: DEFAULT_BOT_DIFFICULTY,
-                        bots: buildBotRoster({count: DEFAULT_BOT_COUNT, difficulty: DEFAULT_BOT_DIFFICULTY, seed: 0x12345678}),
+                        bots: buildBotRoster({
+                            count: DEFAULT_BOT_COUNT,
+                            difficulty: DEFAULT_BOT_DIFFICULTY,
+                            seed: 0x12345678,
+                        }),
                     })),
                 addMatchScore: (side, amount = 1) =>
                     set((s) => ({
@@ -638,14 +648,16 @@ export const useGameStore = create(
                 setServerPowerUp: (powerUp) => set({powerUp}),
 
                 // Server-authoritative power-up management
-                addPowerUp: (powerUp) => set((s) => ({
-                    powerUps: [...s.powerUps, powerUp],
-                    coinCount: s.coinCount + 1,
-                })),
-                removePowerUp: (powerUpId) => set((s) => ({
-                    powerUps: s.powerUps.filter(p => p.id !== powerUpId),
-                    coinCount: Math.max(0, s.coinCount - 1),
-                })),
+                addPowerUp: (powerUp) =>
+                    set((s) => ({
+                        powerUps: [...s.powerUps, powerUp],
+                        coinCount: s.coinCount + 1,
+                    })),
+                removePowerUp: (powerUpId) =>
+                    set((s) => ({
+                        powerUps: s.powerUps.filter((p) => p.id !== powerUpId),
+                        coinCount: Math.max(0, s.coinCount - 1),
+                    })),
                 clearPowerUps: () => set({powerUps: [], coinCount: 0}),
 
                 // Coin count management (legacy)

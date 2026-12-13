@@ -379,8 +379,13 @@ wss.on("connection", (ws) => {
     });
 
     ws.on("message", (data) => {
-        debugLog("powerup", `[SERVER] Message received: dataType=${data.constructor.name}, size=${data.byteLength || data.length}, clientsMapSize=${clients.size}, hasClient=${clients.has(ws)}`);
-        
+        debugLog(
+            "powerup",
+            `[SERVER] Message received: dataType=${data.constructor.name}, size=${
+                data.byteLength || data.length
+            }, clientsMapSize=${clients.size}, hasClient=${clients.has(ws)}`
+        );
+
         const client = clients.get(ws);
         if (!client) {
             debugLog("powerup", `[SERVER] No client in map for this ws - ignoring message`);
@@ -491,15 +496,21 @@ wss.on("connection", (ws) => {
                     // Any client-supplied collectorId is ignored.
                     const collectorId = client.playerId;
                     const powerUpId = msg.powerUpId;
-                    
+
                     debugLog("powerup", `[SERVER] Raw collectPowerUp message:`, msg);
-                    
+
                     if (typeof powerUpId !== "number") {
-                        debugLog("powerup", `[SERVER] Invalid powerUpId type: ${typeof powerUpId}, value: ${powerUpId}`);
+                        debugLog(
+                            "powerup",
+                            `[SERVER] Invalid powerUpId type: ${typeof powerUpId}, value: ${powerUpId}`
+                        );
                         break;
                     }
 
-                    debugLog("powerup", `[SERVER] collectPowerUp received: collectorId=${collectorId}, powerUpId=${powerUpId}`);
+                    debugLog(
+                        "powerup",
+                        `[SERVER] collectPowerUp received: collectorId=${collectorId}, powerUpId=${powerUpId}`
+                    );
 
                     const powerUp = getActivePowerUps().find((pu) => pu.id === powerUpId);
                     if (!powerUp) {
@@ -507,7 +518,14 @@ wss.on("connection", (ws) => {
                         break;
                     }
 
-                    debugLog("powerup", `[SERVER] Power-up found: id=${powerUp.id}, category=${powerUp.category}, rarity=${powerUp.rarity}, pos=(${powerUp.position[0].toFixed(1)}, ${powerUp.position[1].toFixed(1)}, ${powerUp.position[2].toFixed(1)})`);
+                    debugLog(
+                        "powerup",
+                        `[SERVER] Power-up found: id=${powerUp.id}, category=${powerUp.category}, rarity=${
+                            powerUp.rarity
+                        }, pos=(${powerUp.position[0].toFixed(1)}, ${powerUp.position[1].toFixed(
+                            1
+                        )}, ${powerUp.position[2].toFixed(1)})`
+                    );
 
                     // Fix 1: Prefer fresh snapshot position over potentially stale playerPositions
                     // latestPlayerList is updated every physics tick; playerPositions may lag
@@ -525,12 +543,22 @@ wss.on("connection", (ws) => {
                         break;
                     }
 
-                    debugLog("powerup", `[SERVER] Server collector position: x=${serverCollectorPos.x.toFixed(2)}, z=${serverCollectorPos.z.toFixed(2)}`);
+                    debugLog(
+                        "powerup",
+                        `[SERVER] Server collector position: x=${serverCollectorPos.x.toFixed(
+                            2
+                        )}, z=${serverCollectorPos.z.toFixed(2)}`
+                    );
 
                     // Also check client-provided position (for desync tolerance)
                     const clientCollectorPos = msg.playerPos;
                     if (clientCollectorPos) {
-                        debugLog("powerup", `[SERVER] Client collector position: x=${clientCollectorPos.x.toFixed(2)}, z=${clientCollectorPos.z.toFixed(2)}`);
+                        debugLog(
+                            "powerup",
+                            `[SERVER] Client collector position: x=${clientCollectorPos.x.toFixed(
+                                2
+                            )}, z=${clientCollectorPos.z.toFixed(2)}`
+                        );
                     }
 
                     // Check distance from BOTH server and client positions
@@ -541,12 +569,17 @@ wss.on("connection", (ws) => {
                     );
                     const clientDist = clientCollectorPos
                         ? Math.hypot(
-                            clientCollectorPos.x - powerUp.position[0],
-                            clientCollectorPos.z - powerUp.position[2]
-                        )
+                              clientCollectorPos.x - powerUp.position[0],
+                              clientCollectorPos.z - powerUp.position[2]
+                          )
                         : Infinity;
 
-                    debugLog("powerup", `[SERVER] Distance check: serverDist=${serverDist.toFixed(2)}, clientDist=${clientDist.toFixed(2)}, threshold=${COLLECTION_DISTANCE}`);
+                    debugLog(
+                        "powerup",
+                        `[SERVER] Distance check: serverDist=${serverDist.toFixed(2)}, clientDist=${clientDist.toFixed(
+                            2
+                        )}, threshold=${COLLECTION_DISTANCE}`
+                    );
 
                     // Accept if EITHER position is within range (desync tolerance)
                     if (serverDist > COLLECTION_DISTANCE && clientDist > COLLECTION_DISTANCE) {
@@ -563,7 +596,12 @@ wss.on("connection", (ws) => {
 
                     // Use the closer position for logging
                     const collectorPos = serverDist <= clientDist ? serverCollectorPos : clientCollectorPos;
-                    debugLog("powerup", `[SERVER] Distance check passed (using ${serverDist <= clientDist ? 'server' : 'client'} position)`);
+                    debugLog(
+                        "powerup",
+                        `[SERVER] Distance check passed (using ${
+                            serverDist <= clientDist ? "server" : "client"
+                        } position)`
+                    );
 
                     debugLog("powerup", `[SERVER] Distance check passed, collecting power-up`);
 

@@ -44,7 +44,10 @@ export function PowerUpManager() {
                             debugLog("powerup", `[CLIENT] Sending collectPowerUp:`, payload);
                             ws.send(encode(payload, {binary: true}));
                         } else {
-                            debugLog("powerup", `[CLIENT] Cannot send collectPowerUp: ws=${!!ws}, readyState=${ws?.readyState}`);
+                            debugLog(
+                                "powerup",
+                                `[CLIENT] Cannot send collectPowerUp: ws=${!!ws}, readyState=${ws?.readyState}`
+                            );
                         }
                     }}
                 />

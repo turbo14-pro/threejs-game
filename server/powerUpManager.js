@@ -89,7 +89,12 @@ function spawnPowerUp() {
 
     const powerUp = {id, position, category, rarity, spawnedAt, collectedBy: null};
     powerUps.set(id, powerUp);
-    debugLog("powerup", `[SPAWN] Power-up spawned: id=${id}, category=${category}, rarity=${rarity}, pos=(${position[0].toFixed(1)}, ${position[1].toFixed(1)}, ${position[2].toFixed(1)}), total=${powerUps.size}`);
+    debugLog(
+        "powerup",
+        `[SPAWN] Power-up spawned: id=${id}, category=${category}, rarity=${rarity}, pos=(${position[0].toFixed(
+            1
+        )}, ${position[1].toFixed(1)}, ${position[2].toFixed(1)}), total=${powerUps.size}`
+    );
     return powerUp;
 }
 
@@ -148,7 +153,10 @@ function startSpawnLoop(broadcastFn) {
             const powerUp = spawnPowerUp();
             if (powerUp) {
                 broadcastFn({type: "powerUpSpawn", powerUp});
-                debugLog("powerup", `[SPAWN LOOP] Periodic power-up broadcasted, next in ${nextSpawnInterval.toFixed(1)}s`);
+                debugLog(
+                    "powerup",
+                    `[SPAWN LOOP] Periodic power-up broadcasted, next in ${nextSpawnInterval.toFixed(1)}s`
+                );
             } else {
                 debugLog("powerup", `[SPAWN LOOP] Failed to spawn periodic power-up (max coins reached?)`);
             }
