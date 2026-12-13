@@ -292,9 +292,18 @@ worker.on("message", (msg) => {
                 // Send when something is visible OR the viewer is known: power-up
                 // state can change while no other players are in view.
                 if (viewer || interpolated.length > 0) {
+                    // Apply delta compression for bots
+                    const optimizedPlayers = interpolated.map(p => {
+                        if (p.id && p.id.startsWith("bot-")) {
+                            const delta = computeDeltaSnapshot(p.id, p);
+                            return delta; // Returns null if no changes, or delta object
+                        }
+                        return p; // Humans sent as full state
+                    }).filter(p => p !== null); // Remove null entries (no changes)
+                    
                     const viewerPayload = {
                         type: "snapshot",
-                        p: interpolated,
+                        p: optimizedPlayers,
                         o: obstacles,
                         t: serverTick,
                         tc: tinCans,
@@ -857,6 +866,96 @@ let currentServerTick = 0;
 // Bot reconciliation: track sent inputs per bot for acknowledgment
 const botSentInputs = new Map(); // botId -> Map<sequenceId, {input, rotation, tick}>
 let botSequenceId = 0; // Monotonic sequence ID for bot inputs
+
+// Snapshot payload optimization: track previous snapshot per bot for delta compression
+const previousBotSnapshots = new Map(); // botId -> {pos, rot, anim, vel, tick}
+
+// Quantization constants
+const POS_QUANTIZATION = 0.01; // 0.01 precision for position
+const ROT_QUANTIZATION = Math.PI / 180; // 1 degree precision for rotation
+
+function quantizePosition(pos) {
+    return [
+        Math.round(pos[0] / POS_QUANTIZATION) * POS_QUANTIZATION,
+        Math.round(pos[1] / POS_QUANTIZATION) * POS_QUANTIZATION,
+        Math.round(pos[2] / POS_QUANTIZATION) * POS_QUANTIZATION,
+    ];
+}
+
+function quantizeRotation(rot) {
+    return Math.round(rot / ROT_QUANTIZATION) * ROT_QUANTIZATION;
+}
+
+function computeDeltaSnapshot(botId, currentSnapshot) {
+    const prev = previousBotSnapshots.get(botId);
+    if (!prev) {
+        // First snapshot - send full state
+        previousBotSnapshots.set(botId, {...currentSnapshot});
+        return {...currentSnapshot, full: true};
+    }
+    
+    // Compute delta - only include changed fields
+    const delta = {id: currentSnapshot.id, tick: currentSnapshot.tick};
+    let hasChanges = false;
+    
+    // Check position
+    const prevPos = prev.pos || [0, 0, 0];
+    const currPos = currentSnapshot.pos || [0, 0, 0];
+    if (Math.abs(currPos[0] - prevPos[0]) > POS_QUANTIZATION ||
+        Math.abs(currPos[1] - prevPos[1]) > POS_QUANTIZATION ||
+        Math.abs(currPos[2] - prevPos[2]) > POS_QUANTIZATION) {
+        delta.pos = quantizePosition(currPos);
+        hasChanges = true;
+    }
+    
+    // Check rotation
+    const prevRot = prev.rot || 0;
+    const currRot = currentSnapshot.rot || 0;
+    if (Math.abs(currRot - prevRot) > ROT_QUANTIZATION) {
+        delta.rot = quantizeRotation(currRot);
+        hasChanges = true;
+    }
+    
+    // Check animation
+    const prevAnim = prev.anim || {};
+    const currAnim = currentSnapshot.anim || {};
+    if (JSON.stringify(prevAnim) !== JSON.stringify(currAnim)) {
+        delta.anim = currAnim;
+        hasChanges = true;
+    }
+    
+    // Check velocity
+    const prevVel = prev.vel || [0, 0, 0];
+    const currVel = currentSnapshot.vel || [0, 0, 0];
+    if (Math.abs(currVel[0] - prevVel[0]) > 0.1 ||
+        Math.abs(currVel[1] - prevVel[1]) > 0.1 ||
+        Math.abs(currVel[2] - prevVel[2]) > 0.1) {
+        delta.vel = currVel;
+        hasChanges = true;
+    }
+    
+    // Check other fields
+    if (currentSnapshot.groundY !== prev.groundY) {
+        delta.groundY = currentSnapshot.groundY;
+        hasChanges = true;
+    }
+    if (currentSnapshot.sliding !== prev.sliding) {
+        delta.sliding = currentSnapshot.sliding;
+        hasChanges = true;
+    }
+    if (currentSnapshot.powerUp !== prev.powerUp) {
+        delta.powerUp = currentSnapshot.powerUp;
+        hasChanges = true;
+    }
+    
+    if (!hasChanges) {
+        return null; // No changes, skip sending
+    }
+    
+    // Update previous snapshot
+    previousBotSnapshots.set(botId, {...currentSnapshot});
+    return delta;
+}
 
 // --- BOT AI LOOP (30Hz, every 2 physics ticks at 60Hz) ---
 // --- TEMP BOT LOCATION DIAGNOSTIC ---

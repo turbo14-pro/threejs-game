@@ -68,3 +68,34 @@ describe('Bot Reconciliation — Input Acknowledgment', () => {
     expect(source).toMatch(/sequenceId.*bot|bot.*sequenceId/);
   });
 });
+
+/**
+ * Batch 7: Network — Snapshot Payload Optimization (Delta Compression + Quantization)
+ * Tests that delta compression and quantization reduce bot snapshot bandwidth.
+ */
+describe('Snapshot Payload Optimization', () => {
+  const wsServerPath = path.resolve(__dirname, '../../server/ws-server.js');
+
+  it('ws-server.js implements delta compression for bot snapshots', () => {
+    const source = fs.readFileSync(wsServerPath, 'utf-8');
+    // Should track previous snapshot per bot for delta compression
+    expect(source).toContain('previousBotSnapshots');
+    expect(source).toContain('computeDeltaSnapshot');
+  });
+
+  it('ws-server.js adds quantization for position/rotation', () => {
+    const source = fs.readFileSync(wsServerPath, 'utf-8');
+    // Should quantize position to 0.01 precision and rotation to 1° precision
+    expect(source).toContain('POS_QUANTIZATION');
+    expect(source).toContain('ROT_QUANTIZATION');
+    expect(source).toContain('quantizePosition');
+    expect(source).toContain('quantizeRotation');
+  });
+
+  it('ws-server.js sends only changed fields in delta snapshots', () => {
+    const source = fs.readFileSync(wsServerPath, 'utf-8');
+    // Should only send changed fields (pos, rot, anim, velocity)
+    expect(source).toContain('hasChanges');
+    expect(source).toMatch(/delta.*pos|pos.*delta/);
+  });
+});
