@@ -177,6 +177,20 @@ worker.on("message", (msg) => {
             // Capture authoritative serverTick from physics worker for bot AI timebase unification
             currentServerTick = serverTick;
 
+            // Bot reconciliation: clean acknowledged inputs based on lastProcessedSeq
+            for (const p of playerList) {
+                if (p.id && p.id.startsWith("bot-") && p.lastProcessedSeq !== undefined) {
+                    const botInputs = botSentInputs.get(p.id);
+                    if (botInputs) {
+                        for (const [seq] of botInputs) {
+                            if (seq <= p.lastProcessedSeq) {
+                                botInputs.delete(seq);
+                            }
+                        }
+                    }
+                }
+            }
+
             // Store latest player list for power-up collection validation
             latestPlayerList = playerList;
 
@@ -840,6 +854,10 @@ let botsPositionInitialized = 0;
 // Current serverTick from physics worker snapshot (authoritative timebase)
 let currentServerTick = 0;
 
+// Bot reconciliation: track sent inputs per bot for acknowledgment
+const botSentInputs = new Map(); // botId -> Map<sequenceId, {input, rotation, tick}>
+let botSequenceId = 0; // Monotonic sequence ID for bot inputs
+
 // --- BOT AI LOOP (30Hz, every 2 physics ticks at 60Hz) ---
 // --- TEMP BOT LOCATION DIAGNOSTIC ---
 let lastBotPosLogAt = 0;
@@ -1036,12 +1054,29 @@ setInterval(() => {
         // based on actual physics state (hSpeed, grounded, sliding, jumpPhase)
         // Server no longer computes bot.anim - physics worker is the authority
 
+        // Track bot input for reconciliation
+        const sequenceId = ++botSequenceId;
+        if (!botSentInputs.has(botId)) {
+            botSentInputs.set(botId, new Map());
+        }
+        botSentInputs.get(botId).set(sequenceId, {
+            input: steering.input,
+            rotation: steering.rotation,
+            tick: currentServerTick,
+        });
+        // Limit history size
+        if (botSentInputs.get(botId).size > 120) {
+            const oldestSeq = Math.min(...botSentInputs.get(botId).keys());
+            botSentInputs.get(botId).delete(oldestSeq);
+        }
+
         worker.postMessage({
             type: "input",
             playerId: botId,
             input: steering.input,
             rotation: steering.rotation, // Single rotation field (world movement direction)
             tick: currentServerTick, // Use authoritative serverTick from physics worker
+            sequenceId, // For reconciliation
             skin: bot.skin || "egg",
         });
     }
