@@ -716,6 +716,43 @@ function simulate() {
                 }
             }
 
+            // Bot jump phase tracking (mirrors human logic but based on physics state)
+            // Bots don't send jump requests; their jump is triggered by server input
+            // Track based on grounded state and vertical velocity
+            if (p.isBot) {
+                const vel = p.body.linvel();
+                const botIsGrounded = playerIsGrounded; // Already computed above
+                
+                // Reset jump count when grounded
+                if (botIsGrounded && p.jumpPhase === "none") {
+                    p.jumpCount = 0;
+                }
+                
+                // Detect jump launch: was grounded, now moving up
+                if (p.jumpPhase === "none" && !botIsGrounded && vel.y > 0.1) {
+                    p.jumpPhase = "launch";
+                    p.jumpPhaseTick = serverTick;
+                    p.jumpCount = 1;
+                }
+                
+                // Track jump phase transitions (same as human)
+                if (p.jumpPhase === "launch") {
+                    if (serverTick - p.jumpPhaseTick >= JUMP_LAUNCH_TICKS) {
+                        if (!botIsGrounded) {
+                            p.jumpPhase = "air";
+                            p.jumpPhaseTick = serverTick;
+                        }
+                    }
+                } else if (p.jumpPhase === "air" && botIsGrounded) {
+                    p.jumpPhase = "land";
+                    p.jumpPhaseTick = serverTick;
+                } else if (p.jumpPhase === "land") {
+                    if (serverTick - p.jumpPhaseTick >= JUMP_LAND_TICKS) {
+                        p.jumpPhase = "none";
+                    }
+                }
+            }
+
             // Dash
             const dashPressed = dash && !p.prevDashInput;
             p.prevDashInput = dash;
@@ -897,6 +934,30 @@ function simulate() {
         players.delete(p.id);
         parentPort.postMessage({type: "botFell", playerId: p.id});
         debugLog(`[WORKER] Bot fell and was removed: ${p.id} (${p.name})`);
+    }
+
+    // Compute animation state for bots (physics worker is authoritative for anim)
+    // This mirrors the human player anim logic but uses bot physics state
+    for (const p of players.values()) {
+        if (p.isBot) {
+            const pos = p.body.translation();
+            const vel = p.body.linvel();
+            const hSpeed = Math.hypot(vel.x, vel.z);
+            const playerIsGrounded = p.groundY >= 0 && Math.abs(pos.y - (p.groundY + 2.5)) < 0.5;
+            
+            // Compute bot anim from physics state (authoritative)
+            const isMoving = hSpeed > 0.1 && playerIsGrounded;
+            const isSprinting = hSpeed > 5; // Arbitrary threshold for sprint
+            const moveDir = "for"; // Bots always move forward in their local space
+            
+            p.anim = {
+                mv: isMoving,
+                spr: isSprinting,
+                dir: moveDir,
+                jp: p.jumpPhase || "none",
+                sl: !!p.sliding,
+            };
+        }
     }
 
     // 3. Build snapshot — ALWAYS broadcast all players (heartbeat) so clients

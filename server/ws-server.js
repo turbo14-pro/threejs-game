@@ -1032,22 +1032,9 @@ setInterval(() => {
             }
         }
 
-        // Build animation state for the snapshot (mirrors PlayerController's anim object)
-        // mv = moving, spr = sprinting, dir = direction, jp = jumpPhase, sl = sliding
-        // Use steering input (computed in this same loop) for reliable movement detection
-        // steering.input.w is true whenever the bot intends to move forward
-        const isMoving = steering.input.w && (bot.grounded || false);
-        const isSprinting = !steering.input.walk;
-        const moveDir = "for"; // Bots always move forward in their local space
-        const jumpPhase = bot.mind.jumpPhase || "none";
-
-        bot.anim = {
-            mv: isMoving,
-            spr: isSprinting,
-            dir: moveDir,
-            jp: jumpPhase,
-            sl: !!decision.wantSlide,
-        };
+        // Animation state is now computed authoritatively in physics worker
+        // based on actual physics state (hSpeed, grounded, sliding, jumpPhase)
+        // Server no longer computes bot.anim - physics worker is the authority
 
         worker.postMessage({
             type: "input",
