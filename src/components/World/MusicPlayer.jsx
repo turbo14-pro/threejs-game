@@ -1,5 +1,6 @@
 import {useEffect, useRef} from "react";
 import {useGameStore} from "../../store/useGameStore";
+import {useShallow} from "zustand/react/shallow";
 import {soundManager} from "../../utils/SoundManager";
 import {getRandomTrack} from "../../data/tracks";
 
@@ -19,7 +20,7 @@ import {getRandomTrack} from "../../data/tracks";
  */
 export default function MusicPlayer() {
     const gameState = useGameStore((state) => state.game.state);
-    const musicVolume = useGameStore((state) => state.audio.musicVolume);
+    const musicVolume = useGameStore(useShallow((state) => state.audio.musicVolume));
     const setCurrentTrack = useGameStore((state) => state.setCurrentTrack);
 
     const currentTrackRef = useRef(null);

@@ -3,12 +3,13 @@ import * as THREE from "three";
 import {useTexture} from "@react-three/drei";
 import {useThree, useFrame} from "@react-three/fiber";
 import {useGameStore} from "../../store/useGameStore";
+import {useShallow} from "zustand/react/shallow";
 import LightFollower from "./LightFollower";
 
 export default function EnvironmentSetup() {
     const {scene, gl} = useThree();
     const texture = useTexture("skybox/skybox-kitchen.webp");
-    const settings = useGameStore((state) => state.settings);
+    const settings = useGameStore(useShallow((state) => state.settings));
     // Sun ref handed to LightFollower, which moves it each frame so it stays
     // 50 m above and 50 m north-east of the player.
     const sunLightRef = useRef(null);
@@ -48,37 +49,37 @@ export default function EnvironmentSetup() {
 
     // Configure texture for equirectangular mapping
     const [envTexture, setEnvTexture] = useState(null);
-useEffect(() => {
-    if (texture) {
-        texture.mapping = THREE.EquirectangularReflectionMapping;
-        texture.colorSpace = THREE.SRGBColorSpace;
-        texture.generateMipmaps = true;
-        texture.minFilter = THREE.LinearMipmapLinearFilter;
-        texture.wrapS = THREE.RepeatWrapping;
-        texture.wrapT = THREE.ClampToEdgeWrapping;
-        texture.repeat.set(2, 1);
-        texture.needsUpdate = true;
-    }
-}, [texture]);
-useEffect(() => {
-    if (texture && texture.image) {
-        const img = texture.image;
-        const canvas = document.createElement("canvas");
-        canvas.width = img.width * 2;
-        canvas.height = img.height;
-        const ctx = canvas.getContext("2d");
-        ctx.drawImage(img, 0, 0, img.width, img.height);
-        ctx.drawImage(img, img.width, 0, img.width, img.height);
-        const et = new THREE.CanvasTexture(canvas);
-        et.mapping = THREE.EquirectangularReflectionMapping;
-        et.colorSpace = THREE.SRGBColorSpace;
-        et.needsUpdate = true;
-        setEnvTexture(et);
-    }
-}, [texture]);
-useEffect(() => {
-    if (envTexture) scene.environment = envTexture;
-}, [envTexture, scene]);
+    useEffect(() => {
+        if (texture) {
+            texture.mapping = THREE.EquirectangularReflectionMapping;
+            texture.colorSpace = THREE.SRGBColorSpace;
+            texture.generateMipmaps = true;
+            texture.minFilter = THREE.LinearMipmapLinearFilter;
+            texture.wrapS = THREE.RepeatWrapping;
+            texture.wrapT = THREE.ClampToEdgeWrapping;
+            texture.repeat.set(2, 1);
+            texture.needsUpdate = true;
+        }
+    }, [texture]);
+    useEffect(() => {
+        if (texture && texture.image) {
+            const img = texture.image;
+            const canvas = document.createElement("canvas");
+            canvas.width = img.width * 2;
+            canvas.height = img.height;
+            const ctx = canvas.getContext("2d");
+            ctx.drawImage(img, 0, 0, img.width, img.height);
+            ctx.drawImage(img, img.width, 0, img.width, img.height);
+            const et = new THREE.CanvasTexture(canvas);
+            et.mapping = THREE.EquirectangularReflectionMapping;
+            et.colorSpace = THREE.SRGBColorSpace;
+            et.needsUpdate = true;
+            setEnvTexture(et);
+        }
+    }, [texture]);
+    useEffect(() => {
+        if (envTexture) scene.environment = envTexture;
+    }, [envTexture, scene]);
 
     useLayoutEffect(() => {
         if (!settings.skybox) {

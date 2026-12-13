@@ -15,6 +15,7 @@ import {HalfFloatType} from "three";
 import {BlendFunction, KernelSize, ToneMappingMode} from "postprocessing";
 import {useThree} from "@react-three/fiber";
 import {useGameStore} from "../../store/useGameStore";
+import {useShallow} from "zustand/react/shallow";
 import {debugLog, setDebugCategory} from "../../utils/debugLog.js";
 import {ShockwaveEffect} from "./Effects/ShockwaveEffect";
 import RadialBlurEffect from "./Effects/RadialBlurEffect";
@@ -22,7 +23,7 @@ import GlitchEffect from "./Effects/GlitchEffect";
 import RippleEffect from "./Effects/RippleEffect";
 
 export default function Effects() {
-    const settings = useGameStore((state) => state.settings);
+    const settings = useGameStore(useShallow((state) => state.settings));
     const {camera} = useThree();
     const composer = useContext(EffectComposerContext)?.composer;
 

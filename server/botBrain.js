@@ -152,6 +152,13 @@ export function createBotMind({name = "bot"} = {}) {
         lastSlideAt: 0,
         rng: null,
         powerUp: null, // { category, rarity, expiresAt } when bot has a power-up
+        // Animation state for snapshot
+        jumpPhase: "none", // "none" | "launch" | "air" | "doublejump" | "land"
+        jumpPhaseTick: 0,
+        jumpCount: 0,
+        // Slide state tracking (latch + cooldown, mirrors client BotBrain)
+        _sliding: false,
+        _nextSlide: 0,
         // Rising-edge trackers so a sustained hit/near-miss doesn't re-trigger.
         _nearMissActive: false,
         _hitActive: false,
@@ -172,7 +179,29 @@ function isInsideObstacleClearance(x, z, obstacles) {
     return false;
 }
 
-function pickWaypoint(botPos, obstacles, rng) {
+function pickWaypoint(botPos, obstacles, rng, otherBots = []) {
+    for (let attempt = 0; attempt < 24; attempt++) {
+        const x = (rng() * 2 - 1) * ARENA_HALF;
+        const z = (rng() * 2 - 1) * ARENA_HALF;
+        if (!isInsideObstacleClearance(x, z, obstacles)) {
+            // Check distance from other bots to avoid clustering
+            let tooClose = false;
+            for (const other of otherBots) {
+                if (!other || !other.pos) continue;
+                const dx = x - other.pos.x;
+                const dz = z - other.pos.z;
+                if (Math.hypot(dx, dz) < 15) {
+                    // Minimum 15 units between waypoints
+                    tooClose = true;
+                    break;
+                }
+            }
+            if (!tooClose) {
+                return {x, y: botPos?.y ?? 0, z};
+            }
+        }
+    }
+    // Fallback: just pick a valid spot even if near other bots
     for (let attempt = 0; attempt < 24; attempt++) {
         const x = (rng() * 2 - 1) * ARENA_HALF;
         const z = (rng() * 2 - 1) * ARENA_HALF;
@@ -217,52 +246,83 @@ function pickBreakLosObstacle(botPos, obstacles) {
  * - breakLos: the far side of the nearest obstacle relative to the player, or
  *   circle when there is no obstacle to hide behind.
  */
-export function computeEvadeTarget({style, botPos, playerPos, obstacles = [], desiredRadius = 15, sign = 1} = {}) {
+export function computeEvadeTarget({
+    style,
+    botPos,
+    playerPos,
+    obstacles = [],
+    desiredRadius = 15,
+    sign = 1,
+    otherBots = [],
+} = {}) {
     if (!botPos || !playerPos) return null;
 
     const offset = {x: botPos.x - playerPos.x, z: botPos.z - playerPos.z};
     const radial = normalize2(offset.x, offset.z);
     const y = Number.isFinite(botPos.y) ? botPos.y : 0;
 
+    let targetPos = null;
+
     if (style === "keepDistance") {
         const radius = Math.max(desiredRadius, radial.len + 1.5);
         const awayX = radial.len > 1e-6 ? radial.x : 1;
         const awayZ = radial.len > 1e-6 ? radial.z : 0;
-        return {
+        targetPos = {
             x: playerPos.x + awayX * radius,
             y,
             z: playerPos.z + awayZ * radius,
         };
-    }
-
-    if (style === "circle") {
+    } else if (style === "circle") {
         const radius = radial.len > 1e-6 ? radial.len : desiredRadius;
         const radialX = radial.len > 1e-6 ? radial.x : 1;
         const radialZ = radial.len > 1e-6 ? radial.z : 0;
         const tangentX = -radialZ * sign;
         const tangentZ = radialX * sign;
-        return {
+        targetPos = {
             x: playerPos.x + tangentX * radius,
             y,
             z: playerPos.z + tangentZ * radius,
         };
+    } else {
+        const obstacle = pickBreakLosObstacle(botPos, obstacles);
+        if (obstacle) {
+            const toObstacle = normalize2(obstacle.x - playerPos.x, obstacle.z - playerPos.z);
+            const reach = Math.max(obstacle.w || 0, obstacle.d || 0) / 2 + 2;
+            const dirX = toObstacle.len > 1e-6 ? toObstacle.x : 0;
+            const dirZ = toObstacle.len > 1e-6 ? toObstacle.z : 1;
+            targetPos = {
+                x: obstacle.x + dirX * reach,
+                y,
+                z: obstacle.z + dirZ * reach,
+            };
+        } else {
+            // No obstacle to hide behind — circle instead.
+            return computeEvadeTarget({style: "circle", botPos, playerPos, desiredRadius, sign, otherBots});
+        }
     }
 
-    const obstacle = pickBreakLosObstacle(botPos, obstacles);
-    if (obstacle) {
-        const toObstacle = normalize2(obstacle.x - playerPos.x, obstacle.z - playerPos.z);
-        const reach = Math.max(obstacle.w || 0, obstacle.d || 0) / 2 + 2;
-        const dirX = toObstacle.len > 1e-6 ? toObstacle.x : 0;
-        const dirZ = toObstacle.len > 1e-6 ? toObstacle.z : 1;
-        return {
-            x: obstacle.x + dirX * reach,
-            y,
-            z: obstacle.z + dirZ * reach,
-        };
+    // Apply bot-to-bot separation to the evade target
+    if (targetPos && otherBots.length > 0) {
+        const SEPARATION_RADIUS = 10;
+        const SEPARATION_WEIGHT = 2.0;
+        let sepX = 0;
+        let sepZ = 0;
+        for (const other of otherBots) {
+            if (!other || !other.pos) continue;
+            const dx = targetPos.x - other.pos.x;
+            const dz = targetPos.z - other.pos.z;
+            const dist = Math.hypot(dx, dz);
+            if (dist > 0 && dist < SEPARATION_RADIUS) {
+                const push = ((SEPARATION_RADIUS - dist) / SEPARATION_RADIUS) * SEPARATION_WEIGHT;
+                sepX += (dx / dist) * push;
+                sepZ += (dz / dist) * push;
+            }
+        }
+        targetPos.x += sepX;
+        targetPos.z += sepZ;
     }
 
-    // No obstacle to hide behind — circle instead.
-    return computeEvadeTarget({style: "circle", botPos, playerPos, desiredRadius, sign});
+    return targetPos;
 }
 
 function enterAttack(mind, now) {
@@ -275,18 +335,64 @@ function enterAttack(mind, now) {
 function resolveAttack(mind, botPos, target, now, rng) {
     const dist = distanceBetween(botPos, target);
     let wantSlide = false;
-    if (dist <= ATTACK_SLIDE_RANGE && now - mind.lastSlideAt >= SLIDE_COOLDOWN_MS) {
-        if (rng() < mind.personality.slideChance) {
-            wantSlide = true;
-            mind.lastSlideAt = now;
+    let wantJump = false;
+
+    // Slide tackle with latch/cooldown (mirrors client BotBrain)
+    // Latch the slide so it holds through the strike window
+    if (!mind._sliding) {
+        if (dist <= ATTACK_SLIDE_RANGE && now >= mind._nextSlide) {
+            if (rng() < mind.personality.slideChance) {
+                mind._sliding = true;
+                mind._nextSlide = now + SLIDE_COOLDOWN_MS;
+                mind.lastSlideAt = now;
+            }
         }
     }
+    wantSlide = mind._sliding;
+
+    // Release latch when out of range
+    if (mind._sliding && dist > ATTACK_SLIDE_RANGE) {
+        mind._sliding = false;
+    }
+
+    // Jump when target is above or at close range
+    if (dist <= ATTACK_JUMP_RANGE) {
+        wantJump = true;
+        // Track jump phase for animation (mirrors client logic)
+        if (mind.jumpPhase === "none" || mind.jumpPhase === "land") {
+            mind.jumpPhase = "launch";
+            mind.jumpPhaseTick = now;
+            mind.jumpCount = 1;
+        } else if (mind.jumpPhase === "air" && mind.jumpCount < 2) {
+            mind.jumpPhase = "doublejump";
+            mind.jumpPhaseTick = now;
+            mind.jumpCount++;
+        }
+    }
+
+    // Compute attack target position - aim BEYOND the target to slide THROUGH them
+    const attackTargetPos = (() => {
+        const dx = target.x - botPos.x;
+        const dz = target.z - botPos.z;
+        const dist = Math.hypot(dx, dz);
+        if (dist < 1e-6) return toPoint(target, botPos);
+        // Aim 3 units beyond the target in the direction of movement
+        const beyondDist = 3;
+        const normX = dx / dist;
+        const normZ = dz / dist;
+        return {
+            x: target.x + normX * beyondDist,
+            y: target.y,
+            z: target.z + normZ * beyondDist,
+        };
+    })();
+
     return {
         mode: MODES.ATTACK,
-        targetPos: toPoint(target, botPos),
+        targetPos: attackTargetPos,
         evadeStyle: null,
         wantSlide,
-        wantJump: dist <= ATTACK_JUMP_RANGE,
+        wantJump,
     };
 }
 
@@ -300,7 +406,7 @@ function enterEvade(mind, now, rng) {
     mind.stateUntil = mind.evadeUntil;
 }
 
-function resolveEvade(mind, botPos, target, now, obstacles, rng) {
+function resolveEvade(mind, botPos, target, now, obstacles, rng, otherBots = []) {
     if (!mind.evadeStyle || now >= mind.evadeUntil) {
         const duration = Math.round(EVADE_BASE_MS + mind.personality.caution * EVADE_SPAN_MS);
         mind.evadeStyle = pickEvadeStyle(mind, rng);
@@ -316,6 +422,7 @@ function resolveEvade(mind, botPos, target, now, obstacles, rng) {
         obstacles,
         desiredRadius: mind.evadeRadius,
         sign: mind.evadeSign,
+        otherBots,
     });
     return {
         mode: MODES.EVADE,
@@ -326,11 +433,11 @@ function resolveEvade(mind, botPos, target, now, obstacles, rng) {
     };
 }
 
-function resolveExplore(mind, botPos, now, obstacles, rng) {
+function resolveExplore(mind, botPos, now, obstacles, rng, otherBots = []) {
     const reached = mind.waypoint && distanceBetween(mind.waypoint, botPos) <= WAYPOINT_REACHED;
     if (!mind.waypoint || now >= mind.waypointUntil || reached) {
         const duration = Math.round(EXPLORE_BASE_MS + mind.personality.exploreBias * EXPLORE_SPAN_MS);
-        mind.waypoint = pickWaypoint(botPos, obstacles, rng);
+        mind.waypoint = pickWaypoint(botPos, obstacles, rng, otherBots);
         mind.waypointUntil = now + duration;
         mind.stateUntil = mind.waypointUntil;
     }
@@ -343,14 +450,14 @@ function resolveExplore(mind, botPos, now, obstacles, rng) {
     };
 }
 
-function enterExploreAndResolve(mind, botPos, now, obstacles, rng) {
+function enterExploreAndResolve(mind, botPos, now, obstacles, rng, otherBots = []) {
     if (mind.mode !== MODES.EXPLORE) {
         mind.mode = MODES.EXPLORE;
         mind.waypoint = null;
         mind.waypointUntil = 0;
     }
     mind.evadeStyle = null;
-    return resolveExplore(mind, botPos, now, obstacles, rng);
+    return resolveExplore(mind, botPos, now, obstacles, rng, otherBots);
 }
 
 /**
@@ -369,6 +476,10 @@ export function decideBotAction({
     nearMissRecently = false,
     obstacles = [],
     powerUpTarget = null,
+    otherBots = [],
+    // Physics state from worker (for jump phase tracking)
+    grounded = true,
+    velocity = {x: 0, y: 0, z: 0},
 } = {}) {
     if (!mind) throw new Error("decideBotAction requires a mind");
     const rng = ensureRng(mind);
@@ -378,6 +489,43 @@ export function decideBotAction({
     // Power-up expiry check
     if (mind.powerUp && now >= mind.powerUp.expiresAt) {
         mind.powerUp = null;
+    }
+
+    // --- JUMP PHASE TRACKING (mirrors physics worker) ---
+    // Update jump phase based on grounded state and velocity
+    // Worker runs at 60Hz (16.67ms/tick), brain runs at 10Hz (100ms/tick)
+    // Worker uses: JUMP_LAUNCH_TICKS = 2 (~33ms), JUMP_LAND_TICKS = 2 (~33ms)
+    const JUMP_LAUNCH_MS = 33; // Match worker's 2 ticks at 60Hz
+    const JUMP_LAND_MS = 33; // Match worker's 2 ticks at 60Hz
+    const DOUBLE_JUMP_DURATION = 200; // ms
+
+    if (grounded) {
+        mind.jumpCount = 0; // Reset jump count when grounded
+        if ((mind.jumpPhase === "air" || mind.jumpPhase === "doublejump") && velocity.y <= 0.1) {
+            mind.jumpPhase = "land";
+            mind.jumpPhaseTick = now;
+        }
+        if (mind.jumpPhase === "land" && now - mind.jumpPhaseTick >= JUMP_LAND_MS) {
+            mind.jumpPhase = "none";
+        }
+        if (mind.jumpPhase === "launch" && now - mind.jumpPhaseTick >= JUMP_LAUNCH_MS) {
+            if (!grounded) {
+                mind.jumpPhase = "air";
+                mind.jumpPhaseTick = now;
+            }
+        }
+    } else {
+        // Airborne
+        if (mind.jumpPhase === "none" || mind.jumpPhase === "land") {
+            mind.jumpPhase = "air";
+        }
+        if (mind.jumpPhase === "launch" && now - mind.jumpPhaseTick >= JUMP_LAUNCH_MS) {
+            mind.jumpPhase = "air";
+            mind.jumpPhaseTick = now;
+        }
+        if (mind.jumpPhase === "doublejump" && now - mind.jumpPhaseTick >= DOUBLE_JUMP_DURATION) {
+            mind.jumpPhase = "air";
+        }
     }
 
     // Power-up: always collect when empty; when already holding one,
@@ -422,23 +570,23 @@ export function decideBotAction({
         }
         return mind.mode === MODES.ATTACK
             ? resolveAttack(mind, botPos, target, now, rng)
-            : resolveEvade(mind, botPos, target, now, obstacles, rng);
+            : resolveEvade(mind, botPos, target, now, obstacles, rng, otherBots);
     }
     mind._hitActive = false;
 
     // Hold an active ATTACK/EVADE until its state duration expires.
     if (now < mind.stateUntil && (mind.mode === MODES.ATTACK || mind.mode === MODES.EVADE)) {
         if (!target || dist > DISENGAGE_RANGE) {
-            return enterExploreAndResolve(mind, botPos, now, obstacles, rng);
+            return enterExploreAndResolve(mind, botPos, now, obstacles, rng, otherBots);
         }
         return mind.mode === MODES.ATTACK
             ? resolveAttack(mind, botPos, target, now, rng)
-            : resolveEvade(mind, botPos, target, now, obstacles, rng);
+            : resolveEvade(mind, botPos, target, now, obstacles, rng, otherBots);
     }
 
     // Out of proximity (or no target): wander.
     if (!target || dist > PROXIMITY_RANGE) {
-        return enterExploreAndResolve(mind, botPos, now, obstacles, rng);
+        return enterExploreAndResolve(mind, botPos, now, obstacles, rng, otherBots);
     }
 
     // Player is inside proximity — pick a fight or dance around them.
@@ -461,5 +609,5 @@ export function decideBotAction({
     }
 
     enterEvade(mind, now, rng);
-    return resolveEvade(mind, botPos, target, now, obstacles, rng);
+    return resolveEvade(mind, botPos, target, now, obstacles, rng, otherBots);
 }

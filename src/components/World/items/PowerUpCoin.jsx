@@ -3,6 +3,7 @@ import {useFrame} from "@react-three/fiber";
 import {RigidBody} from "@react-three/rapier";
 import * as THREE from "three";
 import {POWERUP_COLLECT_DISTANCE} from "../../../config/playerConfig.js";
+import {debugLog} from "../../../utils/debugLog.js";
 
 const _playerPos = new THREE.Vector3();
 export const setLocalPlayerWorldPos = (v) => _playerPos.copy(v);
@@ -188,15 +189,32 @@ export function PowerUpCoin({spawnPosition = [0, 50, 0], category = "speed", rar
             const coinPos = rigidRef.current.translation();
             const dx = coinPos.x - _playerPos.x;
             const dz = coinPos.z - _playerPos.z;
+            const distSq = dx * dx + dz * dz;
+            const collectDistSq = COLLECT_DISTANCE * COLLECT_DISTANCE;
             // Ask the server to collect (throttled). The server validates reach
             // on the ground plane only and removes the coin for everyone via
-            // `powerUpCollected`; if it rejects, the coin stays and we may retry
-            // after the throttle.
-            const withinReach = dx * dx + dz * dz < COLLECT_DISTANCE * COLLECT_DISTANCE;
-            const throttleElapsed = state.clock.elapsedTime - lastCollectRequestRef.current >= 0.5;
+            // `powerUpCollected`; if it rejects, the coin stays and we may retry.
+            // Fix 3: Reduced throttle from 0.5s to 0.1s for faster retry on rejection
+            const withinReach = distSq < collectDistSq;
+            const throttleElapsed = state.clock.elapsedTime - lastCollectRequestRef.current >= 0.1;
+            
+            if (withinReach) {
+                debugLog("powerup", `[CLIENT] Coin ${coinIdRef.current} within reach: dist=${Math.sqrt(distSq).toFixed(2)}, threshold=${COLLECT_DISTANCE}, throttleElapsed=${throttleElapsed}`);
+            }
+            
             if (withinReach && throttleElapsed) {
                 lastCollectRequestRef.current = state.clock.elapsedTime;
-                onCollected?.();
+                debugLog("powerup", `[CLIENT] Coin ${coinIdRef.current} sending collectPowerUp request`);
+                // Send player position with request so server can validate against client's position
+                onCollected?.({x: _playerPos.x, z: _playerPos.z});
+            }
+            // Fix 3b: Immediate retry on server rejection - reset throttle when coin is still present
+            // This allows rapid retry if server rejected due to stale position
+            if (withinReach && !throttleElapsed && state.clock.elapsedTime - lastCollectRequestRef.current >= 0.05) {
+                // If we're still in reach but throttled, check if we should force retry
+                // (server may have rejected our last attempt due to stale position)
+                lastCollectRequestRef.current = state.clock.elapsedTime - 0.1; // Allow immediate retry next frame
+                debugLog("powerup", `[CLIENT] Coin ${coinIdRef.current} throttle reset for immediate retry`);
             }
         }
     });

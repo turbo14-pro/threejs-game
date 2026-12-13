@@ -13,6 +13,10 @@
 export const BOT_TABLE_MIN = -270;
 export const BOT_TABLE_MAX = 270;
 export const BOT_TABLE_MARGIN = 25;
+export const BOT_SEPARATION_RADIUS = 8; // Minimum distance between bots
+export const BOT_SEPARATION_WEIGHT = 1.5; // Strength of separation force
+export const BOT_OBSTACLE_RADIUS = 12; // Detection radius for obstacles
+export const BOT_OBSTACLE_WEIGHT = 2.0; // Strength of obstacle avoidance
 
 export function shortestAngleDiff(from, to) {
     let diff = to - from;
@@ -62,8 +66,70 @@ export function computeEdgeAvoidance(
 }
 
 /**
+ * Computes a separation vector to push away from nearby bots.
+ * Returns {sepX, sepZ, sepStrength}; sepStrength is 0 when no nearby bots.
+ */
+export function computeBotSeparation(
+    botPos,
+    otherBots,
+    radius = BOT_SEPARATION_RADIUS,
+    weight = BOT_SEPARATION_WEIGHT
+) {
+    let sepX = 0;
+    let sepZ = 0;
+    let sepStrength = 0;
+
+    for (const other of otherBots) {
+        if (!other || !other.pos) continue;
+        const dx = botPos.x - other.pos.x;
+        const dz = botPos.z - other.pos.z;
+        const dist = Math.hypot(dx, dz);
+        if (dist > 0 && dist < radius) {
+            // Push away inversely proportional to distance
+            const push = ((radius - dist) / radius) * weight;
+            sepX += (dx / dist) * push;
+            sepZ += (dz / dist) * push;
+            sepStrength = Math.max(sepStrength, push);
+        }
+    }
+    return {sepX, sepZ, sepStrength};
+}
+
+/**
+ * Computes an avoidance vector to push away from nearby obstacles (cereal boxes).
+ * Returns {obsX, obsZ, obsStrength}; obsStrength is 0 when no nearby obstacles.
+ */
+export function computeObstacleAvoidance(
+    botPos,
+    obstacles,
+    radius = BOT_OBSTACLE_RADIUS,
+    weight = BOT_OBSTACLE_WEIGHT
+) {
+    let obsX = 0;
+    let obsZ = 0;
+    let obsStrength = 0;
+
+    for (const obstacle of obstacles) {
+        if (!Number.isFinite(obstacle?.x) || !Number.isFinite(obstacle?.z)) continue;
+        const dx = botPos.x - obstacle.x;
+        const dz = botPos.z - obstacle.z;
+        const dist = Math.hypot(dx, dz);
+        // Obstacle clearance = half diagonal + margin
+        const clearance = Math.hypot(obstacle.w || 0, obstacle.d || 0) / 2 + 2;
+        if (dist > 0 && dist < clearance + radius) {
+            // Push away inversely proportional to distance
+            const push = ((clearance + radius - dist) / (clearance + radius)) * weight;
+            obsX += (dx / dist) * push;
+            obsZ += (dz / dist) * push;
+            obsStrength = Math.max(obsStrength, push);
+        }
+    }
+    return {obsX, obsZ, obsStrength};
+}
+
+/**
  * Computes bot input + camera rotation to approach targetPos while steering
- * away from table edges. Snaps heading directly (no slow smoothing) to avoid
+ * away from table edges, other bots, and obstacles. Snaps heading directly (no slow smoothing) to avoid
  * the initial 180° flee; client interpolation smooths the visuals.
  *
  * Coordinate system: Worker forward for camRot θ is (-sinθ, -cosθ).
@@ -79,10 +145,17 @@ export function computeBotSteering({
     debugLabel = "",
     // Personality modifiers for varied behavior
     personality = null,
+    // Other bots for separation
+    otherBots = [],
+    // Obstacles for avoidance (cereal boxes)
+    obstacles = [],
+    // Bot mode for behavior adjustments
+    mode = "EXPLORE",
 } = {}) {
     const input = {w: true, a: false, s: false, d: false, jump: false, walk: false, dash: false, slide: false};
     let nearestDist = Infinity;
-    if (!botPos) return {camRot, input, nearestDist};
+    let facingRot = 0;
+    if (!botPos) return {camRot, facingRot, input, nearestDist};
 
     if (targetPos) {
         const dx = targetPos.x - botPos.x;
@@ -90,29 +163,47 @@ export function computeBotSteering({
         nearestDist = Math.hypot(dx, dz);
 
         // Personality-based approach distance: cautious bots keep more distance
-        const approachDistance = personality
-            ? 3 + personality.caution * 5 // 3-8 units based on caution
-            : 5; // default
+        // For COLLECT mode, always move to target (collection distance ~3.5)
+        // For ATTACK mode, allow closer approach for slide attacks
+        let approachDistance;
+        if (mode === "COLLECT") {
+            approachDistance = 1; // Move all the way to power-up
+        } else if (mode === "ATTACK") {
+            approachDistance = 2; // Get close for slide attacks
+        } else {
+            approachDistance = personality
+                ? 3 + personality.caution * 5 // 3-8 units based on caution
+                : 5; // default
+        }
 
-        // Smooth approach: reduce forward input as we get closer, but don't stop completely
+        // Smooth approach: reduce speed as we get closer, but don't stop completely
         // This prevents oscillation when at the approach distance boundary
         let forwardInput = 1.0;
         if (nearestDist <= approachDistance * 1.5) {
             // Smoothly reduce forward input as we approach the target distance
             forwardInput = Math.max(0.2, (nearestDist - approachDistance * 0.5) / (approachDistance * 1.0));
         }
-        input.w = forwardInput > 0.5; // Only move forward if input is strong enough
+        // Always move forward when we have a target; use walk input to control speed
+        input.w = true;
+        // Use walk input to slow down when close to target (walk speed vs sprint speed)
+        input.walk = forwardInput < 0.7;
 
         const desiredRot = Math.atan2(dx, dz); // desired world direction (sin=dx/r, cos=dz/r)
         const {avoidX, avoidZ, avoidStrength} = computeEdgeAvoidance(botPos, tableMin, tableMax, margin);
-        const moveX = Math.sin(desiredRot) + avoidX * avoidStrength;
-        const moveZ = Math.cos(desiredRot) + avoidZ * avoidStrength;
+        const {sepX, sepZ, sepStrength} = computeBotSeparation(botPos, otherBots);
+        const {obsX, obsZ, obsStrength} = computeObstacleAvoidance(botPos, obstacles);
+
+        // Combine desired direction with edge avoidance, bot separation, and obstacle avoidance
+        const moveX = Math.sin(desiredRot) + avoidX * avoidStrength + sepX + obsX;
+        const moveZ = Math.cos(desiredRot) + avoidZ * avoidStrength + sepZ + obsZ;
         const moveLen = Math.hypot(moveX, moveZ);
         if (moveLen > 1e-6) {
             const normX = moveX / moveLen;
             const normZ = moveZ / moveLen;
             // Worker forward for camRot θ is (-sinθ, -cosθ); invert the desired direction.
             camRot = Math.atan2(-normX, -normZ);
+            // facingRot is the actual world movement direction (for model alignment)
+            facingRot = Math.atan2(normX, normZ);
         }
         if (nearestDist < 15) input.jump = true;
 
@@ -126,15 +217,26 @@ export function computeBotSteering({
                     1
                 )} desiredRot=${desiredRot.toFixed(3)} camRot=${camRot.toFixed(3)} avoid=(${avoidX.toFixed(
                     2
-                )},${avoidZ.toFixed(2)}) strength=${avoidStrength.toFixed(2)}`
+                )},${avoidZ.toFixed(2)}) strength=${avoidStrength.toFixed(2)} sep=(${sepX.toFixed(2)},${sepZ.toFixed(
+                    2
+                )}) sepStr=${sepStrength.toFixed(2)} obs=(${obsX.toFixed(2)},${obsZ.toFixed(
+                    2
+                )}) obsStr=${obsStrength.toFixed(2)}`
             );
         }
     } else {
         const {avoidX, avoidZ, avoidStrength} = computeEdgeAvoidance(botPos, tableMin, tableMax, margin);
-        if (avoidStrength > 0) {
-            const len = Math.hypot(avoidX, avoidZ);
-            if (len > 1e-6) camRot = Math.atan2(-avoidX / len, -avoidZ / len);
+        const {sepX, sepZ, sepStrength} = computeBotSeparation(botPos, otherBots);
+        const {obsX, obsZ, obsStrength} = computeObstacleAvoidance(botPos, obstacles);
+        if (avoidStrength > 0 || sepStrength > 0 || obsStrength > 0) {
+            const moveX = avoidX * avoidStrength + sepX + obsX;
+            const moveZ = avoidZ * avoidStrength + sepZ + obsZ;
+            const len = Math.hypot(moveX, moveZ);
+            if (len > 1e-6) {
+                camRot = Math.atan2(-moveX / len, -moveZ / len);
+                facingRot = Math.atan2(moveX / len, moveZ / len);
+            }
         }
     }
-    return {camRot, input, nearestDist};
+    return {camRot, facingRot, input, nearestDist};
 }

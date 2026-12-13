@@ -623,6 +623,10 @@ export const useGameStore = create(
                     // CPU bots' adaptive difficulty upward while the player is ahead.
                     get().addMatchScore("player", 1);
                     get().showNotification(category, rarity);
+                    // Play powerup pickup sound
+                    try {
+                        soundManager?.playGlobal?.("powerup", 0.7);
+                    } catch {}
                 },
 
                 clearPowerUp: () => set({powerUp: null}),
@@ -679,6 +683,13 @@ export const useGameStore = create(
                     // can track the player from the first frame after reload.
                     if (state.player && !state.player.position) {
                         state.player.position = {x: 0, y: 0, z: 0};
+                    }
+                    // The persisted `player` object replaces the initial one wholesale
+                    // (shallow merge), dropping the non-persisted selectedSkin. Restore
+                    // the default so the local player spawns as "egg" instead of
+                    // undefined (which silently fell back to default bump presets).
+                    if (state.player && !state.player.selectedSkin) {
+                        state.player.selectedSkin = "egg";
                     }
                     try {
                         soundManager?.setMasterVolume?.(state.audio.masterVolume);

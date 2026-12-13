@@ -4,6 +4,7 @@ import {RigidBody, CuboidCollider} from "@react-three/rapier";
 import {useGLTF, useTexture} from "@react-three/drei";
 import {extractGeometry, extractMaterial} from "./obstacleUtils";
 import {useGameStore} from "../../../store/useGameStore";
+import {useShallow} from "zustand/react/shallow";
 
 // Preload assets to avoid React Suspense triggering unmounts during physics simulation
 useGLTF.preload("models/cerealbox.glb");

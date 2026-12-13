@@ -5,6 +5,7 @@
  */
 
 import {POWERUP_EFFECTS, POWERUP_DURATIONS, POWERUP_COLLECT_DISTANCE} from "../src/config/playerConfig.js";
+import {debugLog} from "../src/utils/debugLog.js";
 
 // Arena bounds (matching client PowerUpManager.jsx)
 const TABLE_BOUNDS = {minX: -290, maxX: 290, minZ: -290, maxZ: 290};
@@ -20,7 +21,7 @@ const MAX_SPAWN_INTERVAL = 180; // seconds
 const MIN_DISTANCE_BETWEEN = 10;
 // Horizontal pickup radius. Power-ups spawn at y=50 and drop visually, so only
 // the ground-plane (x/z) separation matters when validating a collection.
-const COLLECTION_DISTANCE = POWERUP_COLLECT_DISTANCE;
+export const COLLECTION_DISTANCE = POWERUP_COLLECT_DISTANCE;
 
 const CATEGORIES = ["jump", "speed", "dash", "slide"];
 const RARITY_WEIGHTS = [
@@ -88,6 +89,7 @@ function spawnPowerUp() {
 
     const powerUp = {id, position, category, rarity, spawnedAt, collectedBy: null};
     powerUps.set(id, powerUp);
+    debugLog("powerup", `[SPAWN] Power-up spawned: id=${id}, category=${category}, rarity=${rarity}, pos=(${position[0].toFixed(1)}, ${position[1].toFixed(1)}, ${position[2].toFixed(1)}), total=${powerUps.size}`);
     return powerUp;
 }
 
@@ -124,15 +126,21 @@ function isWithinCollectionDistance(collectorPos, powerUpPosition, tolerance = C
 function startSpawnLoop(broadcastFn) {
     if (spawnTimer) return;
 
+    debugLog("powerup", `[SPAWN LOOP] Starting power-up spawn loop`);
+
     // Spawn one immediately so players and bots have something to collect,
     // then continue on the existing randomised 60–180 s cadence.
     const initialPowerUp = spawnPowerUp();
     if (initialPowerUp) {
         broadcastFn({type: "powerUpSpawn", powerUp: initialPowerUp});
+        debugLog("powerup", `[SPAWN LOOP] Initial power-up broadcasted`);
+    } else {
+        debugLog("powerup", `[SPAWN LOOP] Failed to spawn initial power-up (max coins reached?)`);
     }
 
     nextSpawnInterval = randomSpawnInterval();
     let nextSpawnAt = Date.now() + nextSpawnInterval * 1000;
+    debugLog("powerup", `[SPAWN LOOP] Next spawn in ${nextSpawnInterval.toFixed(1)}s`);
 
     spawnTimer = setInterval(() => {
         const now = Date.now();
@@ -140,6 +148,9 @@ function startSpawnLoop(broadcastFn) {
             const powerUp = spawnPowerUp();
             if (powerUp) {
                 broadcastFn({type: "powerUpSpawn", powerUp});
+                debugLog("powerup", `[SPAWN LOOP] Periodic power-up broadcasted, next in ${nextSpawnInterval.toFixed(1)}s`);
+            } else {
+                debugLog("powerup", `[SPAWN LOOP] Failed to spawn periodic power-up (max coins reached?)`);
             }
             nextSpawnInterval = randomSpawnInterval();
             nextSpawnAt = now + nextSpawnInterval * 1000;
@@ -150,6 +161,7 @@ function startSpawnLoop(broadcastFn) {
             if (p.collectedBy && now - p.spawnedAt > 300000) {
                 // 5 min max lifetime
                 powerUps.delete(id);
+                debugLog("powerup", `[SPAWN LOOP] Cleaned up old collected power-up: ${id}`);
             }
         }
     }, 1000);

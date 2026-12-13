@@ -1,5 +1,6 @@
 import React, {useState, useEffect, useMemo} from "react";
 import {useGameStore} from "../../store/useGameStore";
+import {useShallow} from "zustand/react/shallow";
 import {useMenuKeyboard} from "../../hooks/useMenuKeyboard.js";
 import Joystick from "./Joystick.jsx";
 import CameraJoystick from "./CameraJoystick.jsx";
@@ -15,10 +16,10 @@ import "./Menu.css";
 export default function HUD() {
     const setGameState = useGameStore((state) => state.setGameState);
     const setMobileInput = useGameStore((state) => state.setMobileInput);
-    const mobileInput = useGameStore((state) => state.mobileInput);
+    const mobileInput = useGameStore(useShallow((state) => state.mobileInput));
     const powerUp = useGameStore((state) => state.powerUp);
-    const rippleDebug = useGameStore((state) => state.debugRipple);
-    const settings = useGameStore((state) => state.settings);
+    const rippleDebug = useGameStore(useShallow((state) => state.debugRipple));
+    const settings = useGameStore(useShallow((state) => state.settings));
     const username = useGameStore((state) => state.player.username);
 
     const [isPaused, setIsPaused] = useState(false);

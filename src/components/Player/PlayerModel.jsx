@@ -5,49 +5,8 @@ import {useFrame, useThree} from "@react-three/fiber";
 import * as THREE from "three";
 import * as SkeletonUtils from "three/examples/jsm/utils/SkeletonUtils.js";
 import {useGameStore} from "../../store/useGameStore";
-import {
-    applyBumpMapToMaterial,
-    applyBumpMapsToScene,
-    getBumpConfigForMaterial,
-    BumpMapPresets,
-} from "../../utils/bumpMapUtils";
-
-/**
- * Add a soft, bright rim light while preserving the character's base colors.
- */
-const applyCharacterMaterials = (material) => {
-    material.dithering = true;
-    material.flatShading = false;
-
-    material.onBeforeCompile = (shader) => {
-        shader.uniforms.rimIntensity = {value: 130.0};
-        shader.uniforms.rimColor = {value: new THREE.Color(1.0, 1.0, 1.0)};
-
-        // NOTE: In three r183 the chunk is named <emissivemap_fragment> (no "e"
-        // after "emissiv"). The old <emissive_fragment> target never matched, so
-        // String.replace silently returned the shader unchanged and the rim code
-        // was never compiled — which is why intensity had no visible effect.
-        //
-        // Inject AFTER the `vec3 totalEmissiveRadiance = emissive;` declaration
-        // (which appears after this chunk in meshphysical.glsl.js) so the variable
-        // exists, and after <normal_fragment_begin> so `normal` is defined.
-        shader.fragmentShader = shader.fragmentShader.replace(
-            "#include <emissive_fragment>",
-            `#include <emissivmap_fragment>
-      {
-        vec3 rimNormal = normalize(normal);
-        vec3 viewDir = normalize(-vViewPosition);
-        float rim = pow(1.0 - dot(rimNormal, viewDir), 0.0, 1.0) * rimIntensity;
-        totalEmissiveRadiance += rimColor * rim;
-      }
-    `
-        );
-
-        // Ensure three compiles a fresh program for this patched material.
-        material.customProgramCacheKey = () => "character-rim-v1";
-    };
-    return material;
-};
+import {applySkinMaterialsToClone} from "../../utils/characterMaterials";
+import {getBumpPresetsFingerprint} from "../../utils/bumpMapUtils";
 
 const PlayerModel = ({
     isMoving,
@@ -71,7 +30,12 @@ const PlayerModel = ({
 
     // If no skin is provided by the server, we use 'egg' as the base look (default skin).
     // We only use the local skin if this is our own character (skinOverride is undefined).
-    const selectedSkin = skinOverride || (skinOverride === undefined ? localSkin : "egg");
+    // Canonicalize to a lowercase id with an "egg" fallback: the local store value
+    // can be undefined after zustand-persist rehydration (see useGameStore
+    // onRehydrate) or legacy-cased, either of which previously made the bump
+    // config fall through to the minimal default preset on the local player only.
+    const requestedSkin = skinOverride === undefined ? localSkin : skinOverride;
+    const selectedSkin = (requestedSkin || "egg").toLowerCase();
 
     const isAvo = selectedSkin === "avo";
     const isHdog = selectedSkin === "hdog";
@@ -125,52 +89,21 @@ const PlayerModel = ({
     const prevAnimState = React.useRef(null);
     const cycleTimeRef = React.useRef("none"); // "left" | "right" | "none"
 
+    // Bump/rim settings are baked onto materials at clone time, so the preset
+    // fingerprint is a memo dep: editing BumpMapPresets (dev HMR) recomputes
+    // the clone live instead of waiting for a skin switch/remount.
+    const bumpFingerprint = getBumpPresetsFingerprint();
+
     const clone = useMemo(() => {
         if (!sourceScene) return null;
         const c = SkeletonUtils.clone(sourceScene);
 
-        // Apply bump maps based on skin type and material names
-        // Use localSkin from top-level hook (already retrieved above)
-        const skinType = localSkin || "egg"; // default to egg
-
-        c.traverse((node) => {
-            if (node.isMesh) {
-                node.castShadow = true;
-                node.receiveShadow = true;
-                if (!node.geometry?.attributes?.normal) {
-                    node.geometry.computeVertexNormals();
-                }
-
-                // Apply bump maps to materials based on name and skin type
-                const applyMaterial = (material) => {
-                    const cloned = material.clone();
-
-                    // Get bump config based on material name and skin type
-                    const bumpConfig = getBumpConfigForMaterial(material.name || "default", skinType);
-
-                    // Apply the bump map enhancement using pre-imported BumpMapPresets
-                    return applyBumpMapToMaterial(cloned, {
-                        preset:
-                            Object.keys(BumpMapPresets).find(
-                                (key) => JSON.stringify(BumpMapPresets[key]) === JSON.stringify(bumpConfig)
-                            ) || "default",
-                        scale: bumpConfig.scale,
-                        intensity: bumpConfig.intensity,
-                        clampMax: bumpConfig.clampMax,
-                    });
-                };
-
-                node.material = Array.isArray(node.material)
-                    ? node.material.map(applyMaterial)
-                    : applyMaterial(node.material);
-            }
-        });
-
-        // Apply bump maps to the entire scene for any meshes not caught in traverse
-        applyBumpMapsToScene(c, skinType);
+        // Unified skin material treatment (bump + rim), driven by the skin
+        // actually rendered here (skinOverride-aware) — same path as podiums.
+        applySkinMaterialsToClone(c, selectedSkin);
 
         return c;
-    }, [sourceScene]);
+    }, [sourceScene, selectedSkin, bumpFingerprint]);
 
     // Determine the correct animation state based on movement and jump status
     const animState = useMemo(() => {

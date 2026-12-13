@@ -2,10 +2,11 @@ import React, {useRef} from "react";
 import {useFrame} from "@react-three/fiber";
 import {Glitch} from "@react-three/postprocessing";
 import {useGameStore} from "../../../store/useGameStore";
+import {useShallow} from "zustand/react/shallow";
 import {debugLog} from "../../../utils/debugLog.js";
 
 function GlitchEffect() {
-    const settings = useGameStore((state) => state.settings);
+    const settings = useGameStore(useShallow((state) => state.settings));
     const activeTimer = useRef(0);
     const initialDuration = useRef(0.4);
 

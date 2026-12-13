@@ -173,6 +173,16 @@ export function useNetworking() {
                     // this player's own active power-up.
                     useGameStore.getState().setPowerUps(data.pu || []);
                     useGameStore.getState().setServerPowerUp(data.selfPowerUp ?? null);
+
+                    // Server-authoritative tinCans: update shared state
+                    // Convert array from server to object keyed by ID for store
+                    if (data.tc) {
+                        const tinCansObj = {};
+                        for (const can of data.tc) {
+                            tinCansObj[can.id] = can;
+                        }
+                        useGameStore.getState().setTinCans(tinCansObj);
+                    }
                     break;
                 }
 

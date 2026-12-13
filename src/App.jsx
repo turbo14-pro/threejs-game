@@ -9,6 +9,7 @@ import {useGameStore, getShadowMapType} from "./store/useGameStore.js";
 import {useNetworking} from "./hooks/useNetworking.js";
 import NetworkStatus from "./components/UI/NetworkStatus.jsx";
 import NowPlaying from "./components/UI/NowPlaying.jsx";
+import {useShallow} from "zustand/react/shallow";
 
 function ShadowUpdater() {
     const {gl, scene} = useThree();

@@ -1,10 +1,11 @@
 import React, {useState, useEffect} from "react";
 import {useGameStore} from "../../store/useGameStore";
+import {useShallow} from "zustand/react/shallow";
 import {setDebugEnabled, isDebugEnabled} from "../../utils/debugLog";
 import "./Menu.css";
 
 export default function Options({onBack}) {
-    const settings = useGameStore((state) => state.settings);
+    const settings = useGameStore(useShallow((state) => state.settings));
     const performancePreset = useGameStore((state) => state.performancePreset);
     const setSetting = useGameStore((state) => state.setSetting);
     const setPerformancePreset = useGameStore((state) => state.setPerformancePreset);

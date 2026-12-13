@@ -162,6 +162,12 @@ export const BOT_PERSONALITY_TRAITS = {
 };
 
 /**
+ * Array of all bot names from BOT_PERSONALITY_TRAITS (keys).
+ * Used by tests and other modules that need the full name pool.
+ */
+export const BOT_NAME_POOL = Object.keys(BOT_PERSONALITY_TRAITS);
+
+/**
  * Returns the skin assigned to a bot by name.
  * The skin assignment is permanent per name - same name always gets same skin.
  * This uses deterministic hashing based on the name, matching the server implementation.

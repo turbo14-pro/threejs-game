@@ -143,12 +143,13 @@ function initializeTinCans(seed) {
 
         // Create cylinder collider matching the visual dimensions
         const colliderDesc = RAPIER.ColliderDesc.cylinder(radius, halfHeight).setFriction(0.5).setRestitution(0.5);
-        world.createCollider(colliderDesc, body);
+        const collider = world.createCollider(colliderDesc, body);
 
         // Store tin can state
         tinCans.set(tinCanId, {
             id: tinCanId,
             body,
+            collider,
             pos: {...can.position},
             rot: can.rotation,
             vel: {x: 0, y: 0, z: 0},
@@ -254,6 +255,9 @@ parentPort.on("message", (msg) => {
                 lastContactTime: 0,
                 lastContactNormal: {x: 0, z: 0},
                 lastContactImpulse: 0,
+                // Knockback tracking - prevents input from overwriting knockback velocity
+                knockbackUntil: 0,
+                knockbackVel: {x: 0, z: 0},
             });
             debugLog(`[WORKER] Player added to map: ${playerId}, total players: ${players.size}`);
             break;
@@ -299,6 +303,9 @@ parentPort.on("message", (msg) => {
                 lastContactTime: 0,
                 lastContactNormal: {x: 0, z: 0},
                 lastContactImpulse: 0,
+                // Knockback tracking - prevents input from overwriting knockback velocity
+                knockbackUntil: 0,
+                knockbackVel: {x: 0, z: 0},
             });
             debugLog(`[WORKER] Bot added: ${playerId} (${name})`);
             break;
@@ -349,6 +356,7 @@ parentPort.on("message", (msg) => {
                     w: o.w || 30,
                     h: o.h || 36,
                     d: o.d || 12,
+                    rot: o.rot || [0, 0, 0],
                 });
                 // Create Rapier collider for obstacle so players collide with it
                 const halfW = (o.w || 30) / 2;
@@ -356,7 +364,20 @@ parentPort.on("message", (msg) => {
                 const halfD = (o.d || 12) / 2;
                 const boxBodyDesc = RAPIER.RigidBodyDesc.fixed().setTranslation(o.x, o.y, o.z);
                 const boxBody = world.createRigidBody(boxBodyDesc);
-                world.createCollider(RAPIER.ColliderDesc.cuboid(halfW, halfH, halfD), boxBody);
+                // Apply rotation if present (convert Euler to quaternion)
+                if (o.rot && (o.rot[0] !== 0 || o.rot[1] !== 0 || o.rot[2] !== 0)) {
+                    // Rapier uses quaternions - create from Euler angles (yaw, pitch, roll)
+                    // For Y-axis rotation (yaw), quaternion is (0, sin(yaw/2), 0, cos(yaw/2))
+                    const q = new RAPIER.Quaternion();
+                    q.x = 0;
+                    q.y = Math.sin(o.rot[1] / 2);
+                    q.z = 0;
+                    q.w = Math.cos(o.rot[1] / 2);
+                    const colliderDesc = RAPIER.ColliderDesc.cuboid(halfW, halfH, halfD).setRotation(q);
+                    world.createCollider(colliderDesc, boxBody);
+                } else {
+                    world.createCollider(RAPIER.ColliderDesc.cuboid(halfW, halfH, halfD), boxBody);
+                }
             }
             break;
         }
@@ -389,12 +410,13 @@ parentPort.on("message", (msg) => {
 
             // Create cylinder collider matching the visual dimensions
             const colliderDesc = RAPIER.ColliderDesc.cylinder(radius, halfHeight).setFriction(0.5).setRestitution(0.5);
-            world.createCollider(colliderDesc, body);
+            const collider = world.createCollider(colliderDesc, body);
 
             // Store tin can state
             tinCans.set(tinCanId, {
                 id: tinCanId,
                 body,
+                collider,
                 pos: {...position},
                 rot: rotation,
                 vel: {x: 0, y: 0, z: 0},
@@ -494,12 +516,13 @@ parentPort.on("message", (msg) => {
                 const colliderDesc = RAPIER.ColliderDesc.cylinder(radius, halfHeight)
                 .setFriction(0.5)
                 .setRestitution(0.5);
-                world.createCollider(colliderDesc, body);
+                const collider = world.createCollider(colliderDesc, body);
 
                 // Store tin can state
                 tinCans.set(tinCanId, {
                     id: tinCanId,
                     body,
+                    collider,
                     pos: {...can.position},
                     rot: can.rotation,
                     vel: {x: 0, y: 0, z: 0},
@@ -557,8 +580,8 @@ parentPort.on("message", (msg) => {
             p.input = {input, camRot, facingRot: msg.facingRot, skin: msg.skin || p.skin};
             p.tick = tick;
             p.skin = msg.skin || p.skin;
-            p.camRot = camRot || 0;
-            p.facingRot = msg.facingRot || 0;
+            p.camRot = Number.isFinite(camRot) ? camRot : 0;
+            p.facingRot = Number.isFinite(msg.facingRot) ? msg.facingRot : 0;
             break;
         }
     }
@@ -599,15 +622,14 @@ function simulate() {
             const {w, a, s, d, jump, walk, dash, slide} = inputData.input;
             const camRot = inputData.camRot || p.camRot || 0;
 
-            // Calculate target velocity via shared BaseGame
-            const speed = getSpeed(walk) * getSpeedMultiplier(p.powerUp);
-            let {vx, vz} = computeVelocity({w, a, s, d}, camRot, speed);
-
             const currentVel = p.body.linvel();
             const currentPos = p.body.translation();
 
             // Ground Check for Server via shared BaseGame (obstacle-aware)
             const playerIsGrounded = isGrounded(currentPos, obstacles);
+
+            // Check if player is currently under knockback effect
+            const isKnockedBack = p.knockbackUntil && serverTick < p.knockbackUntil;
 
             // Track jump request from client — persists until server applies impulse
             const jumpPressed = jump && !p.prevJump;
@@ -724,17 +746,30 @@ function simulate() {
                 // Match computeVelocity sign convention: vx = -sin(rot), vz = -cos(rot) for forward
                 const slideVx = -Math.sin(rot) * slideSpeed;
                 const slideVz = -Math.cos(rot) * slideSpeed;
-                vx = slideVx;
-                vz = slideVz;
                 p.sliding = true;
                 p.anim = {...p.anim, sl: true};
+
+                // If not knocked back, apply slide velocity
+                if (!isKnockedBack) {
+                    p.body.setLinvel({x: slideVx, y: currentVel.y, z: slideVz}, true);
+                }
             } else if (!slide) {
                 if (p.anim?.sl) {
                     p.anim = {...p.anim, sl: false};
                 }
             }
 
-            p.body.setLinvel({x: vx, y: currentVel.y, z: vz}, true);
+            // Apply movement velocity (only if not knocked back)
+            if (!isKnockedBack) {
+                // Calculate target velocity via shared BaseGame
+                const speed = getSpeed(walk) * getSpeedMultiplier(p.powerUp);
+                let {vx, vz} = computeVelocity({w, a, s, d}, camRot, speed);
+                p.body.setLinvel({x: vx, y: currentVel.y, z: vz}, true);
+            } else {
+                // Under knockback - preserve knockback velocity, only allow Y (gravity/jump) to change
+                const kbVel = p.knockbackVel || {x: 0, z: 0};
+                p.body.setLinvel({x: kbVel.x, y: currentVel.y, z: kbVel.z}, true);
+            }
         }
     }
 
@@ -801,6 +836,13 @@ function simulate() {
                             },
                             true
                         );
+                        // Track knockback on victim so input processing doesn't overwrite it
+                        // Find the actual player object in the map (not the spread copy)
+                        const victimPlayer = players.get(victim.id);
+                        if (victimPlayer) {
+                            victimPlayer.knockbackUntil = serverTick + 10; // ~166ms at 60Hz
+                            victimPlayer.knockbackVel = {x: knockVx, z: knockVz};
+                        }
                     }
 
                     // Notify main thread for visual effects
@@ -831,6 +873,16 @@ function simulate() {
         // Store updated position and velocity
         can.pos = {...can.pos, x: canPos.x, y: canPos.y, z: canPos.z};
         can.vel = {...can.vel, x: canVel.x, y: canVel.y, z: canVel.z};
+
+        // Respawn tinCan if it falls below -100 (off the arena)
+        if (can.pos.y < -100) {
+            debugLog(`[WORKER] TinCan ${tinCanId} fell off arena (y=${can.pos.y.toFixed(1)}), respawning to spawnPos`);
+            can.body.setTranslation({x: can.spawnPos.x, y: can.spawnPos.y, z: can.spawnPos.z}, true);
+            can.body.setLinvel({x: 0, y: 0, z: 0}, true);
+            can.pos = {...can.spawnPos};
+            can.vel = {x: 0, y: 0, z: 0};
+            can.isGrounded = false;
+        }
     }
 
     // Kill bots that fell off the arena floor and tell the main thread to respawn them
@@ -853,7 +905,7 @@ function simulate() {
     for (const p of players.values()) {
         const pos = p.body.translation();
         const vel = p.body.linvel();
-        const rot = p.facingRot || p.camRot || 0; // Use client character facing for remote display
+        const rot = Number.isFinite(p.facingRot) ? p.facingRot : Number.isFinite(p.camRot) ? p.camRot : 0; // Use client character facing for remote display
         const groundY = getGroundY(pos, obstacles);
 
         const playerData = {

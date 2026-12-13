@@ -6,8 +6,11 @@ import {getLocalPlayerWorldPos} from "../World/items/PowerUpCoin.jsx";
 import {useGLTF, Text as TextDrei} from "@react-three/drei";
 
 import {useGameStore} from "../../store/useGameStore";
+import {useShallow} from "zustand/react/shallow";
 import {debugLog} from "../../utils/debugLog.js";
 import * as SkeletonUtils from "three/examples/jsm/utils/SkeletonUtils.js";
+import {applySkinMaterialsToClone} from "../../utils/characterMaterials";
+import {getBumpPresetsFingerprint} from "../../utils/bumpMapUtils";
 import ArenaLightRays from "./LightRays";
 import {useCerealBoxAssets, CerealBoxMesh, CerealBoxPhysics} from "./Obsticles/CerealBox.jsx";
 import {TinCanPhysics} from "./Obsticles/TinCan.jsx";
@@ -50,24 +53,45 @@ function SkinPodium({character, position, padOffset}) {
     const setPlayerSkin = useGameStore((state) => state.setPlayerSkin);
     const {scene} = useGLTF(`skins/skin_${character.toLowerCase()}.glb`);
 
+    // Same unified skin treatment as live players (bump + rim, materials
+    // cloned per instance) so podium models match their in-game look.
+    // The preset fingerprint dep keeps podium presets live under dev HMR,
+    // matching PlayerModel.
+    const bumpFingerprint = getBumpPresetsFingerprint();
     const clone = useMemo(() => {
         const c = SkeletonUtils.clone(scene);
-        c.traverse((node) => {
-            if (node.isMesh) {
-                node.castShadow = false;
-                node.receiveShadow = true;
-            }
-        });
+        applySkinMaterialsToClone(c, character.toLowerCase(), {castShadow: false, receiveShadow: true});
         return c;
-    }, [scene]);
+    }, [scene, character, bumpFingerprint]);
 
     return (
         <group position={position}>
             {/* Podium Plate */}
-            <mesh position={[0, 0, 0]} receiveShadow>
-                <cylinderGeometry args={[2.5, 3, 2.9, 32]} />
-                <meshStandardMaterial color="#e0e0e0" metalness={1} roughness={0.2} envMapIntensity={1} />
-            </mesh>
+
+            <RigidBody type="fixed" position={[0, 0, 0]}>
+                <mesh position={[0, 3.5, 0]}>
+                    <capsuleGeometry args={[2.35, 3, 6, 24]} />
+                    <meshPhysicalMaterial
+                        color="#ffffff"
+                        metalness={0.1}
+                        roughness={0.1}
+                        transmission={0.9}
+                        thickness={0.5}
+                        ior={1.2}
+                        attenuationColor="#f0f0f0"
+                        attenuationDistance={1}
+                        clearcoat={1}
+                        clearcoatRoughness={0}
+                        envMapIntensity={1}
+                        transparent
+                        opacity={1}
+                    />
+                </mesh>
+                <mesh position={[0, 0, 0]} receiveShadow>
+                    <cylinderGeometry args={[2.5, 3, 2.9, 32]} />
+                    <meshStandardMaterial color="#696363" metalness={0.5} roughness={0.2} envMapIntensity={1} />
+                </mesh>
+            </RigidBody>
 
             {/* Model */}
             <primitive object={clone} position={[0, 1, 0]} rotation={[0, Math.PI, 0]} scale={[2, 2, 2]} />
@@ -330,7 +354,8 @@ export default function Arena() {
     // TinCan spawning is now handled server-side
     // The server will spawn 20 tin cans using deterministic seed 43
     // and broadcast their state to all clients
-    const tinCans = useMemo(() => [], []); // Empty - server now owns tinCan physics
+    // Get tinCan IDs from the shared store (populated by server snapshots)
+    const tinCanIds = useGameStore(useShallow((state) => Object.keys(state.tinCans || {})));
 
     const buttonTriggered = useRef(false);
     const geometryRef = useRef(null);
@@ -695,13 +720,8 @@ export default function Arena() {
                 />
             ))}
             {/* TinCan Obstacles (visual + physics combined) */}
-            {tinCans.map((can) => (
-                <TinCanPhysics
-                    key={`tin-${can.id}`}
-                    position={can.position}
-                    rotation={can.rotation}
-                    color={can.color}
-                />
+            {tinCanIds.map((tinCanId) => (
+                <TinCanPhysics key={tinCanId} tinCanId={tinCanId} />
             ))}
             {/* 6. Cereal Box Physics */}
             {cerealBoxes.map((box) => (

@@ -31,7 +31,7 @@ export default function RemotePlayer({data}) {
     const lastVel = useMemo(() => new THREE.Vector3(), []);
     const lastPacketTime = useRef(0);
     const lastBotLocLogRef = useRef(0); // TEMP BOT LOCATION DIAGNOSTIC
-const interpolationDelay = 16.67;
+    const interpolationDelay = 16.67;
 
     // Normalize data from server to ensure consistent shape
     const normalizedData = useMemo(() => {
@@ -173,12 +173,12 @@ const interpolationDelay = 16.67;
         // corrupt buffer entry can't trap WASM with NaN ("unreachable").
 
         // Ground-aware Y correction: when the remote player is grounded, snap Y to
-        // server groundY + capsule half-height (0.75) so the capsule bottom sits
-        // exactly on the ground surface, platform, or obstacle top.
-        // Using 1.5 would place the capsule 0.75m above where it should be.
+        // server groundY + capsule center height (2.5) so the capsule center is at
+        // the correct height. Capsule: halfHeight=1.5, radius=1, bottom at center - 2.5.
+        // When standing on floor (y=0), capsule bottom at y=0, center at y=2.5.
         const latest = buffer.current[buffer.current.length - 1];
         if (latest && latest.groundY >= 0) {
-            targetPos.y = latest.groundY + 0.75; // capsule bottom sits on ground surface
+            targetPos.y = latest.groundY + 2.5; // capsule center sits at correct height
         }
 
         try {
@@ -228,7 +228,7 @@ const interpolationDelay = 16.67;
                     </Billboard>
                 ))}
 
-            <group>
+            <group position={[0, -2.5, 0]}>
                 <PlayerModel
                     isMoving={normalizedData?.anim?.mv}
                     moveDir={normalizedData?.anim?.dir}

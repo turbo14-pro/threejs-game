@@ -5,6 +5,7 @@ import {RigidBody, CapsuleCollider, useRapier} from "@react-three/rapier";
 import * as THREE from "three";
 import PlayerModel, {ContactShadow} from "./PlayerModel.jsx";
 import {useGameStore} from "../../store/useGameStore";
+import {useShallow} from "zustand/react/shallow";
 import {
     PLAYER_BASELINE,
     canUseDash,
@@ -108,7 +109,7 @@ export default function PlayerController({sendUpdate, rigidBodyRef: sharedBodyRe
     const {world, rapier} = useRapier();
     const [, getKeys] = useKeyboardControls();
     const gameState = useGameStore((state) => state.game.state);
-    const mobileInput = useGameStore((state) => state.mobileInput);
+    const mobileInput = useGameStore(useShallow((state) => state.mobileInput));
     const {poll} = useGamepad();
     const matchPhase = useGameStore((state) => state.game.phase);
     const countdown = useGameStore((state) => state.game.countdown);
@@ -119,9 +120,9 @@ export default function PlayerController({sendUpdate, rigidBodyRef: sharedBodyRe
     const addShockwave = useGameStore((state) => state.addShockwave);
     const triggerSlideImpact = useGameStore((state) => state.triggerSlideImpact);
     const knockbackCount = useGameStore((state) => state.knockbackCount);
-    const knockbackDir = useGameStore((state) => state.knockbackDir);
+    const knockbackDir = useGameStore(useShallow((state) => state.knockbackDir));
     const knockbackForce = useGameStore((state) => state.knockbackForce);
-    const powerUp = useGameStore((state) => state.powerUp);
+    const powerUp = useGameStore(useShallow((state) => state.powerUp));
 
     // --- PLAYER STATE ---
     const [isSliding, setIsSliding] = useState(false);
@@ -130,7 +131,7 @@ export default function PlayerController({sendUpdate, rigidBodyRef: sharedBodyRe
     const [moveDir, setMoveDir] = useState("for");
     const [jumpPhase, setJumpPhase] = useState("none"); // none, launch, air, land
     const [jumpTransitionId, setJumpTransitionId] = useState(0);
-    const animConfig = useGameStore((state) => state.player.playerAnimations);
+    const animConfig = useGameStore(useShallow((state) => state.player.playerAnimations));
     const setPlayerAnimations = useGameStore((state) => state.setPlayerAnimations);
     const targetRotationY = useRef(Math.PI);
     const [jumpCount, setJumpCount] = useState(0);

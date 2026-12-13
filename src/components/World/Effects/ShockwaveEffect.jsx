@@ -5,13 +5,14 @@ import {ShockWaveEffect} from "postprocessing";
 import {EffectPass} from "postprocessing";
 import {Vector3} from "three";
 import {useGameStore} from "../../../store/useGameStore";
+import {useShallow} from "zustand/react/shallow";
 import {PLAYER_BASELINE, getActionIntensity} from "../../../config/playerConfig";
 import {debugLog} from "../../../utils/debugLog.js";
 
 export function ShockwaveEffect({index}) {
     const {camera} = useThree();
     const {composer} = useContext(EffectComposerContext);
-    const shockwaveData = useGameStore((state) => state.shockwaves[index]);
+    const shockwaveData = useGameStore(useShallow((state) => state.shockwaves[index]));
     const effectRef = useRef(null);
     const passRef = useRef(null);
     const baseAmplitude = PLAYER_BASELINE.shockwave.baseAmplitude;

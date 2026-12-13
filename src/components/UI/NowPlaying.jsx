@@ -1,5 +1,6 @@
 import {useEffect, useState} from "react";
 import {useGameStore} from "../../store/useGameStore";
+import {useShallow} from "zustand/react/shallow";
 
 /**
  * NowPlaying — HUD overlay showing current track title & artist.
@@ -7,7 +8,7 @@ import {useGameStore} from "../../store/useGameStore";
  */
 export default function NowPlaying() {
     const gameState = useGameStore((state) => state.game.state);
-    const currentTrack = useGameStore((state) => state.audio.currentTrack);
+    const currentTrack = useGameStore(useShallow((state) => state.audio.currentTrack));
 
     const [displayTrack, setDisplayTrack] = useState(null);
     const [visible, setVisible] = useState(false);

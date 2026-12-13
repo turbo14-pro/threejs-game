@@ -2,6 +2,7 @@ import React, {useMemo, useRef} from "react";
 import * as THREE from "three";
 import {useFrame} from "@react-three/fiber";
 import {useGameStore} from "../../store/useGameStore";
+import {useShallow} from "zustand/react/shallow";
 
 /**
  * LightRay Component
@@ -15,7 +16,7 @@ export function LightRay({
     color = "#CACACA",
     opacity = 0.02,
 }) {
-    const isVisible = useGameStore((state) => state.settings.lightRays);
+    const isVisible = useGameStore(useShallow((state) => state.settings.lightRays));
     const materialRef = useRef();
 
     const shaderArgs = useMemo(
