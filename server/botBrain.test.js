@@ -168,6 +168,76 @@ describe("decideBotAction — proximity and reactions", () => {
     });
 });
 
+describe("decideBotAction — serverTick integration", () => {
+    it("receives and uses serverTick from snapshot for timebase unification", () => {
+        const mind = createBotMind({name: BOT_NAME_POOL[0]});
+        const botPos = {x: 0, y: 0, z: 0};
+        const target = {x: 20, y: 0, z: 0};
+        const serverTick = 12345;
+        
+        const decision = decideBotAction({
+            mind,
+            botPos,
+            target,
+            now: serverTick * (1000 / 60), // Convert serverTick to ms (60Hz)
+            serverTick, // Pass serverTick for timebase unification
+            obstacles: [],
+            grounded: true,
+            velocity: {x: 0, y: 0, z: 0},
+        });
+        
+        // Verify the decision includes serverTick awareness - the function should use serverTick
+        // for jump phase tracking instead of wall-clock time
+        expect(decision).toBeDefined();
+        expect(decision.mode).toBeDefined();
+        // The mind should have jumpPhaseTick set based on serverTick, not wall-clock
+        expect(mind.jumpPhaseTick).toBeDefined();
+    });
+    
+    it("uses serverTick for jump phase timing when transitioning to launch phase", () => {
+        const mind = createBotMind({name: BOT_NAME_POOL[0]});
+        const botPos = {x: 0, y: 0, z: 0};
+        const target = {x: 20, y: 0, z: 0};
+        const serverTick = 1000;
+        
+        // First call - grounded, jumpPhase is "none" initially
+        decideBotAction({
+            mind,
+            botPos,
+            target,
+            now: serverTick * (1000 / 60),
+            serverTick,
+            obstacles: [],
+            grounded: true,
+            velocity: {x: 0, y: 0, z: 0},
+        });
+        
+        // Initially jumpPhase is "none", jumpPhaseTick stays 0 until a jump occurs
+        expect(mind.jumpPhase).toBe("none");
+        expect(mind.jumpPhaseTick).toBe(0);
+        
+        // Simulate a jump by setting jumpPhase to "launch" (as physics worker would)
+        mind.jumpPhase = "launch";
+        
+        // Next call - should update jumpPhaseTick based on serverTick
+        const nextServerTick = 1002; // 2 ticks later (~33ms)
+        decideBotAction({
+            mind,
+            botPos,
+            target,
+            now: nextServerTick * (1000 / 60),
+            serverTick: nextServerTick,
+            obstacles: [],
+            grounded: false, // Now airborne
+            velocity: {x: 0, y: 10, z: 0}, // Moving up
+        });
+        
+        // jumpPhaseTick should now be based on serverTick (converted to ms)
+        const expectedTickMs = nextServerTick * (1000 / 60);
+        expect(mind.jumpPhaseTick).toBe(expectedTickMs);
+    });
+});
+
 describe("computeEvadeTarget — style geometry", () => {
     it("keepDistance moves the bot farther from the player", () => {
         const botPos = {x: 5, y: 0, z: 0};

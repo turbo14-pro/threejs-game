@@ -470,6 +470,7 @@ export function decideBotAction({
     botPos,
     target = null,
     now = 0,
+    serverTick = null, // Authoritative server tick for timebase unification
     playerRetreating = false,
     playerSliding = false,
     hitRecently = false,
@@ -492,26 +493,29 @@ export function decideBotAction({
     }
 
     // --- JUMP PHASE TRACKING (mirrors physics worker) ---
-    // Update jump phase based on grounded state and velocity
-    // Worker runs at 60Hz (16.67ms/tick), brain runs at 10Hz (100ms/tick)
+    // Use serverTick as authoritative timebase when available, fallback to wall-clock
+    // Worker runs at 60Hz (16.67ms/tick), brain runs at 30Hz (every 2 ticks = 33.33ms)
     // Worker uses: JUMP_LAUNCH_TICKS = 2 (~33ms), JUMP_LAND_TICKS = 2 (~33ms)
     const JUMP_LAUNCH_MS = 33; // Match worker's 2 ticks at 60Hz
     const JUMP_LAND_MS = 33; // Match worker's 2 ticks at 60Hz
     const DOUBLE_JUMP_DURATION = 200; // ms
+    
+    // Convert serverTick to ms if provided (authoritative timebase)
+    const authoritativeNow = serverTick !== null ? serverTick * (1000 / 60) : now;
 
     if (grounded) {
         mind.jumpCount = 0; // Reset jump count when grounded
         if ((mind.jumpPhase === "air" || mind.jumpPhase === "doublejump") && velocity.y <= 0.1) {
             mind.jumpPhase = "land";
-            mind.jumpPhaseTick = now;
+            mind.jumpPhaseTick = authoritativeNow;
         }
-        if (mind.jumpPhase === "land" && now - mind.jumpPhaseTick >= JUMP_LAND_MS) {
+        if (mind.jumpPhase === "land" && authoritativeNow - mind.jumpPhaseTick >= JUMP_LAND_MS) {
             mind.jumpPhase = "none";
         }
-        if (mind.jumpPhase === "launch" && now - mind.jumpPhaseTick >= JUMP_LAUNCH_MS) {
+        if (mind.jumpPhase === "launch" && authoritativeNow - mind.jumpPhaseTick >= JUMP_LAUNCH_MS) {
             if (!grounded) {
                 mind.jumpPhase = "air";
-                mind.jumpPhaseTick = now;
+                mind.jumpPhaseTick = authoritativeNow;
             }
         }
     } else {
@@ -519,11 +523,11 @@ export function decideBotAction({
         if (mind.jumpPhase === "none" || mind.jumpPhase === "land") {
             mind.jumpPhase = "air";
         }
-        if (mind.jumpPhase === "launch" && now - mind.jumpPhaseTick >= JUMP_LAUNCH_MS) {
+        if (mind.jumpPhase === "launch" && authoritativeNow - mind.jumpPhaseTick >= JUMP_LAUNCH_MS) {
             mind.jumpPhase = "air";
-            mind.jumpPhaseTick = now;
+            mind.jumpPhaseTick = authoritativeNow;
         }
-        if (mind.jumpPhase === "doublejump" && now - mind.jumpPhaseTick >= DOUBLE_JUMP_DURATION) {
+        if (mind.jumpPhase === "doublejump" && authoritativeNow - mind.jumpPhaseTick >= DOUBLE_JUMP_DURATION) {
             mind.jumpPhase = "air";
         }
     }

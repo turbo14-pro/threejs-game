@@ -25,6 +25,7 @@ import {
     COLLECTION_DISTANCE,
 } from "./powerUpManager.js";
 import {resolvePowerUpExpiresAt} from "./powerUpEffects.js";
+import {BOT_AI_RATE_HZ, BOT_DECISION_TICK_INTERVAL} from "./config/botConfig.js";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -172,6 +173,9 @@ worker.on("message", (msg) => {
     switch (msg.type) {
         case "snapshot": {
             const {players: playerList, obstacles, serverTick, tinCans} = msg;
+
+            // Capture authoritative serverTick from physics worker for bot AI timebase unification
+            currentServerTick = serverTick;
 
             // Store latest player list for power-up collection validation
             latestPlayerList = playerList;
@@ -833,13 +837,14 @@ startSpawnLoop(broadcastToClients);
 // Track how many bots have received their initial position
 let botsPositionInitialized = 0;
 
-// --- BOT AI LOOP (60Hz, matches physics tick rate) ---
-let botTick = 0;
+// Current serverTick from physics worker snapshot (authoritative timebase)
+let currentServerTick = 0;
+
+// --- BOT AI LOOP (30Hz, every 2 physics ticks at 60Hz) ---
 // --- TEMP BOT LOCATION DIAGNOSTIC ---
 let lastBotPosLogAt = 0;
 // --- END TEMP BOT LOCATION DIAGNOSTIC ---
 setInterval(() => {
-    botTick++;
     const now = Date.now();
 
     // Wait for all bots to receive their initial position before running AI
@@ -955,6 +960,7 @@ setInterval(() => {
             botPos: bot.pos,
             target: nearestPlayer ? {...nearestPlayer, id: nearestId} : null,
             now,
+            serverTick: currentServerTick, // Pass authoritative serverTick for timebase unification
             playerRetreating,
             playerSliding,
             hitRecently,
@@ -1049,7 +1055,7 @@ setInterval(() => {
             input: steering.input,
             camRot: steering.camRot,
             facingRot: steering.facingRot, // Use facingRot (world movement direction) for model alignment - never fallback to camRot
-            tick: botTick,
+            tick: currentServerTick, // Use authoritative serverTick from physics worker
             skin: bot.skin || "egg",
         });
     }
@@ -1067,7 +1073,7 @@ setInterval(() => {
         debugLog("bot", summary);
     }
     // --- END TEMP BOT MODE DIAGNOSTIC ---
-}, 1000 / 10); // 10Hz = 100ms (matches brain decision tick rate)
+}, 1000 / BOT_AI_RATE_HZ); // 30Hz = every 2 physics ticks at 60Hz
 
 wss.on("listening", () => {
     debugLog("[WS SERVER] WebSocket binary server listening on port 9208");

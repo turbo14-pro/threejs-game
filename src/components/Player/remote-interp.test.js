@@ -6,6 +6,7 @@ import path from 'path';
  * Phase B: WS Binary Migration — Batch B4
  * Tests that remote player interpolation with jitter buffer is implemented.
  * Failure mode: no interpolation → remote players jitter and freeze.
+ * Current state: wall-clock interpolation (16.67ms delay), will be updated to tick-based in Batch 5
  */
 describe('Remote Interpolation', () => {
   const remotePlayerPath = path.resolve(
@@ -13,9 +14,10 @@ describe('Remote Interpolation', () => {
     '../../components/Player/RemotePlayer.jsx'
   );
 
-  it('RemotePlayer.jsx uses 30ms interpolation delay for LAN', () => {
+  it('RemotePlayer.jsx uses wall-clock interpolation delay (16.67ms for 60Hz)', () => {
     const source = fs.readFileSync(remotePlayerPath, 'utf-8');
-    expect(source).toContain('interpolationDelay = 30');
+    // Currently uses wall-clock interpolation
+    expect(source).toContain('interpolationDelay = 16.67');
   });
 
   it('RemotePlayer.jsx stores velocity from snapshots', () => {

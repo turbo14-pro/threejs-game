@@ -23,7 +23,10 @@ describe("Change detection — vel + groundY in hash", () => {
 
     it("hashState uses toFixed(3) instead of toFixed(2) for position precision", () => {
         const serverSource = fs.readFileSync(serverPath, "utf-8");
-        expect(serverSource).toContain("toFixed(3)");
-        expect(serverSource).not.toContain("toFixed(2)");
+        // Extract just the hashState function to avoid false positives from debug logging
+        const hashStateMatch = serverSource.match(/function hashState\([\s\S]*?^}/m);
+        const hashStateSource = hashStateMatch ? hashStateMatch[0] : serverSource;
+        expect(hashStateSource).toContain("toFixed(3)");
+        expect(hashStateSource).not.toContain("toFixed(2)");
     });
 });
