@@ -9,6 +9,7 @@
  * No imports — this module is pure so it can be unit-tested in isolation and
  * imported by both the worker and the main thread.
  */
+import {debugLog} from "../src/utils/debugLog.js";
 
 export const BOT_TABLE_MIN = -270;
 export const BOT_TABLE_MAX = 270;
