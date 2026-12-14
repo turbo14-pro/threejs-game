@@ -3,7 +3,6 @@ import {PowerUpCoin, waitForIcons} from "./PowerUpCoin.jsx";
 import {useGameStore} from "../../../store/useGameStore";
 import {useShallow} from "zustand/react/shallow";
 import {encode} from "msgpackr";
-import {debugLog} from "../../../utils/debugLog.js";
 
 // ---------------------------------------------------------------------------
 // PowerUpManager — renders the server-authoritative power-up coins.

@@ -7,26 +7,42 @@ import PlayerModel from "./PlayerModel.jsx";
 import {debugLog} from "../../utils/debugLog.js";
 import {INTERPOLATION_TICK_OFFSET} from "../../../server/config/botConfig.js";
 
+// Quantization constants (must match server)
+const POS_QUANTIZATION = 0.01; // 0.01 precision for position
+const ROT_QUANTIZATION = Math.PI / 180; // 1 degree precision for rotation
+
+function dequantizePosition(pos) {
+    return pos; // Already quantized to 0.01, no further decoding needed
+}
+
+function dequantizeRotation(rot) {
+    return rot; // Already quantized to 1°, no further decoding needed
+}
+
 /**
  * THE REMOTE PLAYER
  * Renders other players' characters and smooths their movement.
  * Uses tick-based interpolation with INTERPOLATION_TICK_OFFSET buffer for smooth rendering.
+ * Handles delta-compressed snapshots: reconstructs full state from delta + base snapshot.
  *
  * Data format expected from server snapshot:
- *   data.pos     : [x, y, z] position array
+ *   data.pos     : [x, y, z] position array (quantized to 0.01)
  *   data.vel     : [vx, vy, vz] velocity array (optional)
- *   data.rot     : rotation angle (y-axis)
+ *   data.rot     : rotation angle (y-axis, quantized to 1°)
  *   data.groundY : ground height for Y correction (optional)
  *   data.id      : player ID string
  *   data.tick    : server tick number (optional)
  *   data.anim    : animation state object (optional)
  *   data.skin    : skin override (optional)
  *   data.username: player username (optional, for non-bot players)
+ *   data.full    : boolean, true if full state (not delta)
+ *   data.unchanged: boolean, true if delta with no changes (heartbeat)
  */
 export default function RemotePlayer({data}) {
     const groupRef = useRef();
     const firstLoad = useRef(true);
-    const buffer = useRef([]); // [{ pos: THREE.Vector3, vel: THREE.Vector3, rot, facingRot, groundY, t, serverTick }]
+    const buffer = useRef([]); // [{ pos: THREE.Vector3, vel: THREE.Vector3, rot, facingRot (from server rot), groundY, t, serverTick, full }]
+    const lastFullState = useRef({}); // id -> full reconstructed state
     const targetPos = useMemo(() => new THREE.Vector3(), []);
     const targetQuat = useMemo(() => new THREE.Quaternion(), []);
     const lastVel = useMemo(() => new THREE.Vector3(), []);
@@ -36,33 +52,55 @@ export default function RemotePlayer({data}) {
     // Physics runs at 60Hz (16.67ms/tick), so 3 ticks = ~50ms buffer
 
     // Normalize data from server to ensure consistent shape
+    // Handles both full snapshots and delta-compressed snapshots
     const normalizedData = useMemo(() => {
         if (!data) return null;
 
+        const isBot = data.id?.startsWith("bot-");
+        // Determine if this is a delta snapshot (not full state)
+        // Humans: isDelta = !data.full
+        // Bots: isDelta = !data.full (removed !isBot guard that was preventing delta detection)
+        const isDelta = !data.full;
+        const isUnchanged = data.unchanged === true;
+
+        // Start with previous full state for this entity (for delta reconstruction)
+        const prevState = lastFullState.current[data.id] || {};
+
         // Handle both array pos [x,y,z] and object pos {x,y,z}
-        let pos = [0, 0, 0];
-        if (Array.isArray(data.pos) && data.pos.length >= 3) {
-            pos = [data.pos[0], data.pos[1], data.pos[2]];
-        } else if (data.pos && typeof data.pos === "object") {
-            pos = [data.pos.x ?? 0, data.pos.y ?? 0, data.pos.z ?? 0];
+        let pos = prevState.pos || [0, 0, 0];
+        if (data.pos !== undefined) {
+            if (Array.isArray(data.pos) && data.pos.length >= 3) {
+                pos = dequantizePosition([data.pos[0], data.pos[1], data.pos[2]]);
+            } else if (data.pos && typeof data.pos === "object") {
+                pos = dequantizePosition([data.pos.x ?? 0, data.pos.y ?? 0, data.pos.z ?? 0]);
+            }
         }
 
-        const vel = data.vel
-            ? [
-                  Number.isFinite(data.vel[0]) ? data.vel[0] : 0,
-                  Number.isFinite(data.vel[1]) ? data.vel[1] : 0,
-                  Number.isFinite(data.vel[2]) ? data.vel[2] : 0,
-              ]
-            : [0, 0, 0];
+        let vel = prevState.vel || [0, 0, 0];
+        if (data.vel !== undefined) {
+            vel = [
+                Number.isFinite(data.vel[0]) ? data.vel[0] : 0,
+                Number.isFinite(data.vel[1]) ? data.vel[1] : 0,
+                Number.isFinite(data.vel[2]) ? data.vel[2] : 0,
+            ];
+        }
 
-        const rot = Number(data.rot ?? 0);
-        const groundY = Number.isFinite(data.groundY) ? data.groundY : -1;
-        const tick = data.tick !== undefined ? data.tick : 0;
-        const anim = data.anim || {};
-        const skin = data.skin || "egg";
-        const username = data.username || (data.id?.startsWith("bot-") ? data.name : null);
+        let rot = prevState.rot ?? 0;
+        if (data.rot !== undefined) {
+            rot = dequantizeRotation(Number(data.rot));
+        }
 
-        return {pos, vel, rot, groundY, tick, anim, skin, username};
+        const groundY = Number.isFinite(data.groundY) ? data.groundY : prevState.groundY ?? -1;
+        const tick = data.tick !== undefined ? data.tick : prevState.tick ?? 0;
+        const anim = data.anim !== undefined ? data.anim : prevState.anim || {};
+        const skin = data.skin || prevState.skin || "egg";
+        const username = data.username || (data.id?.startsWith("bot-") ? data.name : null) || prevState.username;
+
+        // Store reconstructed full state for next delta
+        const fullState = {pos, vel, rot, groundY, tick, anim, skin, username};
+        lastFullState.current[data.id] = fullState;
+
+        return {pos, vel, rot, groundY, tick, anim, skin, username, full: data.full, unchanged: isUnchanged};
     }, [data]);
 
     // 1. UPDATE BUFFER: When new data arrives, add it to the list.
@@ -107,10 +145,12 @@ export default function RemotePlayer({data}) {
                 Number.isFinite(vel[2]) ? vel[2] : 0
             ),
             rot,
-            facingRot: Number.isFinite(data.facingRot) ? data.facingRot : rot,
+            facingRot: Number.isFinite(data.rot) ? data.rot : rot, // Server sends single 'rot' field
             groundY,
             t: Date.now(),
             serverTick: tick,
+            full: normalizedData.full,
+            unchanged: normalizedData.unchanged,
         });
 
         // Track last packet time for extrapolation
@@ -225,7 +265,7 @@ export default function RemotePlayer({data}) {
             {/* Small font, No outline, position y=5.5 */}
             {(normalizedData?.id?.startsWith("bot-") && normalizedData?.name) ||
                 (normalizedData?.username && !normalizedData?.id?.startsWith("bot-") && (
-                    <Billboard position={[0, 5.5, 0]}>
+                    <Billboard position={[0, 3.5, 0]}>
                         <Text fontSize={0.7} color="#ffffff" anchorX="center" anchorY="middle">
                             {normalizedData?.id?.startsWith("bot-") ? normalizedData?.name : normalizedData?.username}
                         </Text>

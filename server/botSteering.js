@@ -201,9 +201,10 @@ export function computeBotSteering({
         if (moveLen > 1e-6) {
             const normX = moveX / moveLen;
             const normZ = moveZ / moveLen;
-            // Worker forward for rotation θ is (-sinθ, -cosθ); invert the desired direction.
-            // rotation is the world movement direction (facingRot)
-            rotation = Math.atan2(normX, normZ);
+            // Worker forward for rotation θ is (-sinθ, -cosθ).
+            // To move toward world direction (normX, normZ), we need camRot = atan2(-normX, -normZ).
+            // Return camRot (camera rotation) for physics worker.
+            rotation = Math.atan2(-normX, -normZ);
         }
         if (nearestDist < 15) input.jump = true;
 
@@ -233,7 +234,11 @@ export function computeBotSteering({
             const moveZ = avoidZ * avoidStrength + sepZ + obsZ;
             const len = Math.hypot(moveX, moveZ);
             if (len > 1e-6) {
-                rotation = Math.atan2(moveX / len, moveZ / len);
+                const normX = moveX / len;
+                const normZ = moveZ / len;
+                // Worker forward for rotation θ is (-sinθ, -cosθ).
+                // To move toward world direction (normX, normZ), we need camRot = atan2(-normX, -normZ).
+                rotation = Math.atan2(-normX, -normZ);
             }
         }
     }

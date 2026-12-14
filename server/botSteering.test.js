@@ -1,10 +1,10 @@
 import {describe, it, expect} from "vitest";
 import {computeBotSteering, computeEdgeAvoidance} from "./botSteering.js";
 
-// New convention: rotation IS the world movement direction (facingRot)
-// forward(rotation) returns the world movement vector (sin, cos)
-function forward(rotation) {
-    return {x: Math.sin(rotation), z: Math.cos(rotation)};
+// Worker convention: for camRot θ the forward direction is (-sin θ, -cos θ).
+// computeBotSteering returns camRot (camera rotation).
+function forward(camRot) {
+    return {x: -Math.sin(camRot), z: -Math.cos(camRot)};
 }
 
 function approach(botPos, targetPos) {
@@ -91,15 +91,15 @@ describe("computeBotSteering — single rotation field for bots", () => {
         expect(result).not.toHaveProperty("facingRot");
     });
 
-    it("rotation equals facingRot (world movement direction)", () => {
+    it("rotation equals camRot (camera rotation for physics worker)", () => {
         const result = computeBotSteering({
             botPos: {x: 0, y: 2.5, z: 0},
             targetPos: {x: 10, y: 2.5, z: 0}, // Target at +X
             rotation: 0,
         });
 
-        // Movement toward +X means rotation should be PI/2 (world movement direction)
-        // rotation = atan2(dx, dz) = atan2(10, 0) = PI/2
-        expect(result.rotation).toBeCloseTo(Math.PI / 2, 3);
+        // Movement toward +X means camRot should be -PI/2 (camera rotation)
+        // camRot = atan2(-dx, -dz) = atan2(-10, 0) = -PI/2
+        expect(result.rotation).toBeCloseTo(-Math.PI / 2, 3);
     });
 });
