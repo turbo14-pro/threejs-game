@@ -19,7 +19,7 @@ import {pickRandomBotNames, getSkinForBotName, getTraitMultipliersForName} from 
 import {createBotMind, decideBotAction} from "./botBrain.js";
 import {startSpawnLoop, handleCollection, getActivePowerUps, isWithinCollectionDistance} from "./powerUpManager.js";
 import {resolvePowerUpExpiresAt} from "./powerUpEffects.js";
-import {BOT_AI_RATE_HZ, BOT_DECISION_TICK_INTERVAL} from "./config/botConfig.js";
+import {BOT_AI_RATE_HZ, BOT_DECISION_TICK_INTERVAL, BOT_RECONCILIATION_HISTORY} from "./config/botConfig.js";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -92,6 +92,14 @@ let worldObstacles = [];
 
 // Authoritative serverTick from physics worker (for bot AI timebase unification)
 let currentServerTick = 0;
+
+// Match phase & timer state
+let matchPhase = "LOBBY";
+let timerRemaining = 30; // LOBBY_DURATION
+let tinCansInitialized = false;
+let tinCanSeed = 43;
+const BATTLE_DURATION = 300; // 5 minutes
+const LOBBY_DURATION = 30; // 30 seconds
 
 // Snapshot payload optimization: track previous snapshot per bot for delta compression
 const previousBotSnapshots = new Map(); // botId -> {pos, rot, anim, vel, tick}

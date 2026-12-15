@@ -105,7 +105,19 @@ export default function RemotePlayer({data}) {
         const fullState = {pos, vel, rot, facingRot, groundY, tick, anim, skin, username};
         lastFullState.current[data.id] = fullState;
 
-        return {pos, vel, rot, facingRot, groundY, tick, anim, skin, username, full: data.full, unchanged: isUnchanged};
+        // Compute moveDir from velocity vector for bots (instead of hardcoded "for")
+        // vel is [vx, vy, vz] - we use horizontal components vx, vz
+        let moveDir = "for";
+        if (vel && (vel[0] !== 0 || vel[2] !== 0)) {
+            const angle = Math.atan2(vel[0], vel[2]); // angle from forward (z-axis)
+            const deg = (angle * 180 / Math.PI + 360) % 360;
+            if (deg >= 45 && deg < 135) moveDir = "right";
+            else if (deg >= 135 && deg < 225) moveDir = "back";
+            else if (deg >= 225 && deg < 315) moveDir = "left";
+            else moveDir = "for";
+        }
+
+        return {pos, vel, rot, facingRot, groundY, tick, anim, skin, username, full: data.full, unchanged: isUnchanged, moveDir};
     }, [data]);
 
     // 1. UPDATE BUFFER: When new data arrives, add it to the list.
@@ -297,7 +309,7 @@ export default function RemotePlayer({data}) {
             <group position={[0, -2.5, 0]}>
                 <PlayerModel
                     isMoving={normalizedData?.anim?.mv}
-                    moveDir={normalizedData?.anim?.dir}
+                    moveDir={normalizedData?.moveDir ?? normalizedData?.anim?.dir}
                     isSprinting={normalizedData?.anim?.spr}
                     jumpPhase={normalizedData?.anim?.jp}
                     isSliding={normalizedData?.anim?.sl}

@@ -828,11 +828,23 @@ export class BotBrain {
      * play the same clips as the player. When omitted, falls back to the coarse
      * grounded/airborne mapping.
      */
-    getAnimationState(input = {x: 0, y: 0}, grounded = true, jumpPhase = null) {
+    getAnimationState(input = {x: 0, y: 0}, grounded = true, jumpPhase = null, velocity = {x: 0, y: 0, z: 0}) {
         const moving = Math.abs(input.x || 0) > 0.01 || Math.abs(input.y || 0) > 0.01;
+        
+        // Compute moveDir from velocity vector instead of hardcoded "for"
+        let moveDir = "for";
+        if (velocity && (velocity.x !== 0 || velocity.z !== 0)) {
+            const angle = Math.atan2(velocity.x, velocity.z); // angle from forward (z-axis)
+            const deg = (angle * 180 / Math.PI + 360) % 360;
+            if (deg >= 45 && deg < 135) moveDir = "right";
+            else if (deg >= 135 && deg < 225) moveDir = "back";
+            else if (deg >= 225 && deg < 315) moveDir = "left";
+            else moveDir = "for";
+        }
+        
         return {
             mv: moving,
-            dir: "for",
+            dir: moveDir,
             spr: !!input.sprint,
             jp: jumpPhase ?? (grounded ? "none" : "air"),
             // Drive the slide-tackle clip. The brain commits to a lunge via input.slide
