@@ -90,6 +90,11 @@ export default function RemotePlayer({data}) {
             rot = dequantizeRotation(Number(data.rot));
         }
 
+        let facingRot = prevState.facingRot ?? rot;
+        if (data.facingRot !== undefined) {
+            facingRot = dequantizeRotation(Number(data.facingRot));
+        }
+
         const groundY = Number.isFinite(data.groundY) ? data.groundY : prevState.groundY ?? -1;
         const tick = data.tick !== undefined ? data.tick : prevState.tick ?? 0;
         const anim = data.anim !== undefined ? data.anim : prevState.anim || {};
@@ -97,10 +102,10 @@ export default function RemotePlayer({data}) {
         const username = data.username || (data.id?.startsWith("bot-") ? data.name : null) || prevState.username;
 
         // Store reconstructed full state for next delta
-        const fullState = {pos, vel, rot, groundY, tick, anim, skin, username};
+        const fullState = {pos, vel, rot, facingRot, groundY, tick, anim, skin, username};
         lastFullState.current[data.id] = fullState;
 
-        return {pos, vel, rot, groundY, tick, anim, skin, username, full: data.full, unchanged: isUnchanged};
+        return {pos, vel, rot, facingRot, groundY, tick, anim, skin, username, full: data.full, unchanged: isUnchanged};
     }, [data]);
 
     // 1. UPDATE BUFFER: When new data arrives, add it to the list.
@@ -145,7 +150,7 @@ export default function RemotePlayer({data}) {
                 Number.isFinite(vel[2]) ? vel[2] : 0
             ),
             rot,
-            facingRot: Number.isFinite(data.rot) ? data.rot : rot, // Server sends single 'rot' field
+            facingRot: Number.isFinite(normalizedData.facingRot) ? normalizedData.facingRot : rot, // Server sends facingRot for model alignment
             groundY,
             t: Date.now(),
             serverTick: tick,
@@ -156,8 +161,8 @@ export default function RemotePlayer({data}) {
         // Track last packet time for extrapolation
         lastPacketTime.current = Date.now();
 
-        // Keep buffer lean - 3 snapshots for 50ms jitter buffer
-        if (buffer.current.length > 3) buffer.current.shift();
+        // Keep buffer lean - 8 snapshots for 300-400ms jitter buffer at 20Hz
+        if (buffer.current.length > 8) buffer.current.shift();
     }, [normalizedData, data]);
 
     useFrame((_state, _delta) => {
@@ -172,6 +177,7 @@ export default function RemotePlayer({data}) {
         const timeSinceLastPacket = Date.now() - lastPacketTime.current;
         const packetsStalled = timeSinceLastPacket > 100;
 
+        let interpolatedGroundY = -1;
         if (buffer.current.length >= 2) {
             let i = 0;
             for (; i < buffer.current.length - 1; i++) {
@@ -187,6 +193,17 @@ export default function RemotePlayer({data}) {
                 const fraction = THREE.MathUtils.clamp(Number.isFinite(rawFraction) ? rawFraction : 0, 0, 1);
                 targetPos.lerpVectors(p0.pos, p1.pos, fraction);
 
+                // Interpolate groundY between snapshots to prevent Y-axis jumps
+                const groundY0 = Number.isFinite(p0.groundY) ? p0.groundY : -1;
+                const groundY1 = Number.isFinite(p1.groundY) ? p1.groundY : -1;
+                if (groundY0 >= 0 && groundY1 >= 0) {
+                    interpolatedGroundY = groundY0 + (groundY1 - groundY0) * fraction;
+                } else if (groundY1 >= 0) {
+                    interpolatedGroundY = groundY1;
+                } else if (groundY0 >= 0) {
+                    interpolatedGroundY = groundY0;
+                }
+
                 const q0 = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), p0.facingRot);
                 const q1 = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), p1.facingRot);
                 targetQuat.slerpQuaternions(q0, q1, fraction);
@@ -199,6 +216,12 @@ export default function RemotePlayer({data}) {
             lastVel.copy(buffer.current[0].vel);
             const soloRot = Number(buffer.current[0].facingRot ?? buffer.current[0].rot);
             targetQuat.setFromAxisAngle(new THREE.Vector3(0, 1, 0), Number.isFinite(soloRot) ? soloRot : 0);
+            
+            // Use groundY from single snapshot
+            const singleGroundY = Number.isFinite(buffer.current[0].groundY) ? buffer.current[0].groundY : -1;
+            if (singleGroundY >= 0) {
+                interpolatedGroundY = singleGroundY;
+            }
         }
 
         // 3. VELOCITY EXTRAPOLATION: When packets stall, extrapolate using last known velocity
@@ -216,13 +239,11 @@ export default function RemotePlayer({data}) {
         // Never pass live THREE objects straight in: snapshot to plain numbers so a
         // corrupt buffer entry can't trap WASM with NaN ("unreachable").
 
-        // Ground-aware Y correction: when the remote player is grounded, snap Y to
-        // server groundY + capsule center height (2.5) so the capsule center is at
-        // the correct height. Capsule: halfHeight=1.5, radius=1, bottom at center - 2.5.
+        // Ground-aware Y correction: use interpolated groundY when available
+        // Capsule: halfHeight=1.5, radius=1, bottom at center - 2.5.
         // When standing on floor (y=0), capsule bottom at y=0, center at y=2.5.
-        const latest = buffer.current[buffer.current.length - 1];
-        if (latest && latest.groundY >= 0) {
-            targetPos.y = latest.groundY + 2.5; // capsule center sits at correct height
+        if (interpolatedGroundY >= 0) {
+            targetPos.y = interpolatedGroundY + 2.5; // capsule center sits at correct height
         }
 
         try {
@@ -258,11 +279,12 @@ export default function RemotePlayer({data}) {
                 id: normalizedData?.id,
                 isSliding: normalizedData?.anim?.sl,
             }}>
+            {/* UNIFIED COLLIDER position y=0; y=-2.5 will cause the collider to embed in the ground */}
             <CapsuleCollider args={[1.5, 1]} />
 
             {/* Floating name tag — billboarded so it always faces the camera */}
             {/* Bots show their bot name, human players show their username */}
-            {/* Small font, No outline, position y=5.5 */}
+            {/* Small font, No outline, position y=3.5 */}
             {(normalizedData?.id?.startsWith("bot-") && normalizedData?.name) ||
                 (normalizedData?.username && !normalizedData?.id?.startsWith("bot-") && (
                     <Billboard position={[0, 3.5, 0]}>
@@ -271,7 +293,7 @@ export default function RemotePlayer({data}) {
                         </Text>
                     </Billboard>
                 ))}
-
+            {/* Group for remote playerModel position y=-2.5; y=0 will leave the player hovering of the ground. */}
             <group position={[0, -2.5, 0]}>
                 <PlayerModel
                     isMoving={normalizedData?.anim?.mv}
