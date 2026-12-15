@@ -17,15 +17,9 @@ import {debugLog} from "../src/utils/debugLog.js";
 import {computeBotSteering} from "./botSteering.js";
 import {pickRandomBotNames, getSkinForBotName, getTraitMultipliersForName} from "../src/components/Player/botRoster.js";
 import {createBotMind, decideBotAction} from "./botBrain.js";
-import {
-    startSpawnLoop,
-    handleCollection,
-    getActivePowerUps,
-    isWithinCollectionDistance,
-    COLLECTION_DISTANCE,
-} from "./powerUpManager.js";
+import {startSpawnLoop, handleCollection, getActivePowerUps, isWithinCollectionDistance} from "./powerUpManager.js";
 import {resolvePowerUpExpiresAt} from "./powerUpEffects.js";
-import {BOT_AI_RATE_HZ, BOT_RECONCILIATION_HISTORY} from "./config/botConfig.js";
+import {BOT_AI_RATE_HZ, BOT_DECISION_TICK_INTERVAL} from "./config/botConfig.js";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -95,114 +89,12 @@ let botNameSeed = 0;
 
 // World obstacles from the worker snapshot, used by evade/breakLos + waypoints.
 let worldObstacles = [];
-// Latest player list from physics worker snapshot (for power-up collection validation)
-let latestPlayerList = [];
-// TEMP BOT AI DIAGNOSTIC â€” mode summary at most once per second.
-let lastBotModeLogAt = 0;
 
-// Current serverTick from physics worker snapshot (authoritative timebase)
+// Authoritative serverTick from physics worker (for bot AI timebase unification)
 let currentServerTick = 0;
 
-// Bot reconciliation: track sent inputs per bot for acknowledgment
-const botSentInputs = new Map(); // botId -> Map<sequenceId, {input, rotation, tick}>
-let botSequenceId = 0; // Monotonic sequence ID for bot inputs
-
-// Snapshot payload optimization: track previous snapshot per bot for delta compression
-const previousBotSnapshots = new Map(); // botId -> {pos, rot, anim, vel, tick}
-
-// Quantization constants
-const POS_QUANTIZATION = 0.01; // 0.01 precision for position
-const ROT_QUANTIZATION = Math.PI / 180; // 1 degree precision for rotation
-
-function quantizePosition(pos) {
-    return [
-        Math.round(pos[0] / POS_QUANTIZATION) * POS_QUANTIZATION,
-        Math.round(pos[1] / POS_QUANTIZATION) * POS_QUANTIZATION,
-        Math.round(pos[2] / POS_QUANTIZATION) * POS_QUANTIZATION,
-    ];
-}
-
-function quantizeRotation(rot) {
-    return Math.round(rot / ROT_QUANTIZATION) * ROT_QUANTIZATION;
-}
-
-function computeDeltaSnapshot(botId, currentSnapshot) {
-    const prev = previousBotSnapshots.get(botId);
-    if (!prev) {
-        // First snapshot - send full state
-        previousBotSnapshots.set(botId, {...currentSnapshot});
-        return {...currentSnapshot, full: true};
-    }
-
-    // Compute delta - only include changed fields
-    const delta = {id: currentSnapshot.id, tick: currentSnapshot.tick};
-    let hasChanges = false;
-
-    // Check position
-    const prevPos = prev.pos || [0, 0, 0];
-    const currPos = currentSnapshot.pos || [0, 0, 0];
-    if (
-        Math.abs(currPos[0] - prevPos[0]) > POS_QUANTIZATION ||
-        Math.abs(currPos[1] - prevPos[1]) > POS_QUANTIZATION ||
-        Math.abs(currPos[2] - prevPos[2]) > POS_QUANTIZATION
-    ) {
-        delta.pos = quantizePosition(currPos);
-        hasChanges = true;
-    }
-
-    // Check rotation
-    const prevRot = prev.rot || 0;
-    const currRot = currentSnapshot.rot || 0;
-    if (Math.abs(currRot - prevRot) > ROT_QUANTIZATION) {
-        delta.rot = quantizeRotation(currRot);
-        hasChanges = true;
-    }
-
-    // Check animation
-    const prevAnim = prev.anim || {};
-    const currAnim = currentSnapshot.anim || {};
-    if (JSON.stringify(prevAnim) !== JSON.stringify(currAnim)) {
-        delta.anim = currAnim;
-        hasChanges = true;
-    }
-
-    // Check velocity
-    const prevVel = prev.vel || [0, 0, 0];
-    const currVel = currentSnapshot.vel || [0, 0, 0];
-    if (
-        Math.abs(currVel[0] - prevVel[0]) > 0.1 ||
-        Math.abs(currVel[1] - prevVel[1]) > 0.1 ||
-        Math.abs(currVel[2] - prevVel[2]) > 0.1
-    ) {
-        delta.vel = currVel;
-        hasChanges = true;
-    }
-
-    // Check other fields
-    if (currentSnapshot.groundY !== prev.groundY) {
-        delta.groundY = currentSnapshot.groundY;
-        hasChanges = true;
-    }
-    if (currentSnapshot.sliding !== prev.sliding) {
-        delta.sliding = currentSnapshot.sliding;
-        hasChanges = true;
-    }
-    if (currentSnapshot.powerUp !== prev.powerUp) {
-        delta.powerUp = currentSnapshot.powerUp;
-        hasChanges = true;
-    }
-
-    // Always include minimal bot state (id, tick) even if no changes
-    // This ensures bots are never filtered out of snapshots, preventing
-    // client buffer starvation and flickering
-    if (!hasChanges) {
-        delta.unchanged = true;
-    }
-
-    // Update previous snapshot
-    previousBotSnapshots.set(botId, {...currentSnapshot});
-    return delta;
-}
+// TEMP BOT AI DIAGNOSTIC â€” mode summary at most once per second.
+let lastBotModeLogAt = 0;
 
 function spawnBot(slot = null, name = null) {
     // If slot not provided, use nextBotIndex (for initial spawn)
@@ -220,14 +112,15 @@ function spawnBot(slot = null, name = null) {
         botName = botNames[useSlot % BOT_COUNT];
     }
 
-    worker.postMessage({type: "addBot", playerId: botId, name: botName});
+    worker.postMessage({type: "addBot", playerId: botId, name});
     bots.set(botId, {
         id: botId,
         bodyId: botId,
-        name: botName,
-        mind: createBotMind({name: botName}),
+        name,
+        mind: createBotMind({name}),
         lastSeen: Date.now(),
         skin: getSkinForBotName(botName),
+        anim: {},
         camRot: 0,
         targetId: null,
         lastDecisionTick: 0,
@@ -244,7 +137,7 @@ function spawnBot(slot = null, name = null) {
         pos: null,
         positionInitialized: false,
     });
-    debugLog(`[WS SERVER] Bot created: ${botId} (${botName})`);
+    debugLog(`[WS SERVER] Bot created: ${botId} (${name})`);
     //debugLog("bot", "[BOT SPAWN] %s added to bots map, bots.size=%d", botId, bots.size);
     return botId;
 }
@@ -280,23 +173,6 @@ worker.on("message", (msg) => {
             // Capture authoritative serverTick from physics worker for bot AI timebase unification
             currentServerTick = serverTick;
 
-            // Bot reconciliation: clean acknowledged inputs based on lastProcessedSeq
-            for (const p of playerList) {
-                if (p.id && p.id.startsWith("bot-") && p.lastProcessedSeq !== undefined) {
-                    const botInputs = botSentInputs.get(p.id);
-                    if (botInputs) {
-                        for (const [seq] of botInputs) {
-                            if (seq <= p.lastProcessedSeq) {
-                                botInputs.delete(seq);
-                            }
-                        }
-                    }
-                }
-            }
-
-            // Store latest player list for power-up collection validation
-            latestPlayerList = playerList;
-
             // Cache obstacles for bot evade/waypoint decisions.
             if (Array.isArray(obstacles)) worldObstacles = obstacles;
 
@@ -325,9 +201,6 @@ worker.on("message", (msg) => {
                     const bot = bots.get(p.id);
                     if (bot) {
                         bot.pos = pos;
-                        // Track grounded state and velocity for jump phase tracking
-                        bot.grounded = p.groundY >= 0 && Math.abs(pos.y - (p.groundY + 2.5)) < 0.5;
-                        bot.velocity = {x: p.vel?.[0] ?? 0, y: p.vel?.[1] ?? 0, z: p.vel?.[2] ?? 0};
                         if (!bot.positionInitialized) {
                             bot.positionInitialized = true;
                             botsPositionInitialized++;
@@ -343,7 +216,7 @@ worker.on("message", (msg) => {
                                 BOT_COUNT
                             );
                         } else {
-                            //debugLog("bot", "[BOT POS UPDATE] ", bot.name, pos.x, pos.y, pos.z);
+                            debugLog("bot", "[BOT POS UPDATE] ", p.id, bot.name, pos.x, pos.y, pos.z);
                         }
                     } else {
                         debugLog("bot", "[BOT POS UPDATE] %s NOT FOUND in bots map", p.id);
@@ -356,11 +229,11 @@ worker.on("message", (msg) => {
             for (const [ws, client] of clients) {
                 if (ws.readyState !== WebSocket.OPEN) continue;
 
-                const viewer = latestPlayerList.find((p) => p.id === client.playerId);
+                const viewer = playerList.find((p) => p.id === client.playerId);
                 const selfPowerUp = viewer?.powerUp ?? null;
 
                 // Filter out the viewer and cull players outside interest radius
-                const filtered = latestPlayerList.filter((p) => {
+                const filtered = playerList.filter((p) => {
                     if (p.id === client.playerId) return false;
                     if (!viewer) return true;
                     // bots are always visible - exclude from culling
@@ -395,20 +268,9 @@ worker.on("message", (msg) => {
                 // Send when something is visible OR the viewer is known: power-up
                 // state can change while no other players are in view.
                 if (viewer || interpolated.length > 0) {
-                    // Apply delta compression for bots
-                    const optimizedPlayers = interpolated
-                    .map((p) => {
-                        if (p.id && p.id.startsWith("bot-")) {
-                            const delta = computeDeltaSnapshot(p.id, p);
-                            return delta; // Returns delta object (may have unchanged: true)
-                        }
-                        return p; // Humans sent as full state
-                    })
-                    .filter((p) => p !== null); // Remove null entries only
-
                     const viewerPayload = {
                         type: "snapshot",
-                        p: optimizedPlayers,
+                        p: interpolated,
                         o: obstacles,
                         t: serverTick,
                         tc: tinCans,
@@ -420,43 +282,12 @@ worker.on("message", (msg) => {
             }
             break;
         }
-        case "impact": {
-            // Physics worker reports a slide impact (attacker -> victim)
-            // Broadcast to all clients for visual effects (shockwave, sound, etc.)
-            const {attackerId, victimId, position, normal, impulse} = msg;
-            debugLog(
-                "impact",
-                `[WS SERVER] Impact: ${attackerId} -> ${victimId} at (${position[0].toFixed(1)}, ${position[1].toFixed(
-                    1
-                )}, ${position[2].toFixed(1)}) impulse=${impulse.toFixed(2)}`
-            );
-
-            // Forward to all clients for visual effects
-            const impactPayload = encode({
-                type: "impact",
-                attackerId,
-                victimId,
-                position,
-                normal,
-                impulse,
-            });
-            for (const ws of wss.clients) {
-                if (ws.readyState === WebSocket.OPEN) {
-                    ws.send(impactPayload, {binary: true});
-                }
-            }
-            break;
-        }
         case "botFell": {
             const oldId = msg.playerId;
             if (!bots.has(oldId)) break;
 
             const slotMatch = oldId.match(/^bot-(\d+)$/);
             const slot = slotMatch ? parseInt(slotMatch[1], 10) : null;
-
-            // Get the bot's name BEFORE deleting
-            const fallenBot = bots.get(oldId);
-            const fallenName = fallenBot?.name || oldId;
 
             bots.delete(oldId);
             playerPositions.delete(oldId);
@@ -467,6 +298,8 @@ worker.on("message", (msg) => {
                 }
             }
             // Respawn in the same slot to maintain name consistency
+            const fallenBot = bots.get(oldId);
+            const fallenName = fallenBot?.name || oldId;
             spawnBot(slot, fallenName);
             debugLog(`[WS SERVER] Bot fell, respawned in slot ${slot}: ${oldId} (was ${fallenName})`);
             break;
@@ -511,23 +344,12 @@ wss.on("connection", (ws) => {
     });
 
     ws.on("message", (data) => {
-        debugLog(
-            "powerup",
-            `[SERVER] Message received: dataType=${data.constructor.name}, size=${
-                data.byteLength || data.length
-            }, clientsMapSize=${clients.size}, hasClient=${clients.has(ws)}`
-        );
-
         const client = clients.get(ws);
-        if (!client) {
-            debugLog("powerup", `[SERVER] No client in map for this ws - ignoring message`);
-            return;
-        }
+        if (!client) return;
         client.lastSeen = Date.now();
 
         try {
             const msg = decode(new Uint8Array(data));
-            debugLog("powerup", `[SERVER] Decoded message type: ${msg.type}`, msg);
 
             switch (msg.type) {
                 case "input": {
@@ -628,114 +450,16 @@ wss.on("connection", (ws) => {
                     // Any client-supplied collectorId is ignored.
                     const collectorId = client.playerId;
                     const powerUpId = msg.powerUpId;
-
-                    debugLog("powerup", `[SERVER] Raw collectPowerUp message:`, msg);
-
-                    if (typeof powerUpId !== "number") {
-                        debugLog(
-                            "powerup",
-                            `[SERVER] Invalid powerUpId type: ${typeof powerUpId}, value: ${powerUpId}`
-                        );
-                        break;
-                    }
-
-                    debugLog(
-                        "powerup",
-                        `[SERVER] collectPowerUp received: collectorId=${collectorId}, powerUpId=${powerUpId}`
-                    );
+                    if (typeof powerUpId !== "number") break;
 
                     const powerUp = getActivePowerUps().find((pu) => pu.id === powerUpId);
-                    if (!powerUp) {
-                        debugLog("powerup", `[SERVER] Power-up not found: ${powerUpId}`);
-                        break;
-                    }
+                    if (!powerUp) break;
 
-                    debugLog(
-                        "powerup",
-                        `[SERVER] Power-up found: id=${powerUp.id}, category=${powerUp.category}, rarity=${
-                            powerUp.rarity
-                        }, pos=(${powerUp.position[0].toFixed(1)}, ${powerUp.position[1].toFixed(
-                            1
-                        )}, ${powerUp.position[2].toFixed(1)})`
-                    );
+                    const collectorPos = playerPositions.get(collectorId);
+                    if (!collectorPos) break;
 
-                    // Fix 1: Prefer fresh snapshot position over potentially stale playerPositions
-                    // latestPlayerList is updated every physics tick; playerPositions may lag
-                    const viewer = latestPlayerList.find((p) => p.id === collectorId);
-                    const serverCollectorPos = viewer
-                        ? {x: viewer.pos[0], z: viewer.pos[2]}
-                        : playerPositions.get(collectorId) || null;
-                    if (!serverCollectorPos) {
-                        debugLog(
-                            "powerup",
-                            `[COLLECT REJECT] No position for ${collectorId}, playerPositions size: ${
-                                playerPositions.size
-                            }, viewer: ${!!viewer}, latestPlayerList: ${latestPlayerList.length}`
-                        );
-                        break;
-                    }
-
-                    debugLog(
-                        "powerup",
-                        `[SERVER] Server collector position: x=${serverCollectorPos.x.toFixed(
-                            2
-                        )}, z=${serverCollectorPos.z.toFixed(2)}`
-                    );
-
-                    // Also check client-provided position (for desync tolerance)
-                    const clientCollectorPos = msg.playerPos;
-                    if (clientCollectorPos) {
-                        debugLog(
-                            "powerup",
-                            `[SERVER] Client collector position: x=${clientCollectorPos.x.toFixed(
-                                2
-                            )}, z=${clientCollectorPos.z.toFixed(2)}`
-                        );
-                    }
-
-                    // Check distance from BOTH server and client positions
-                    // Accept if EITHER is within collection distance (desync tolerance)
-                    const serverDist = Math.hypot(
-                        serverCollectorPos.x - powerUp.position[0],
-                        serverCollectorPos.z - powerUp.position[2]
-                    );
-                    const clientDist = clientCollectorPos
-                        ? Math.hypot(
-                              clientCollectorPos.x - powerUp.position[0],
-                              clientCollectorPos.z - powerUp.position[2]
-                          )
-                        : Infinity;
-
-                    debugLog(
-                        "powerup",
-                        `[SERVER] Distance check: serverDist=${serverDist.toFixed(2)}, clientDist=${clientDist.toFixed(
-                            2
-                        )}, threshold=${COLLECTION_DISTANCE}`
-                    );
-
-                    // Accept if EITHER position is within range (desync tolerance)
-                    if (serverDist > COLLECTION_DISTANCE && clientDist > COLLECTION_DISTANCE) {
-                        debugLog("powerup", `[COLLECT REJECT] Distance check failed`, {
-                            serverCollectorPos,
-                            clientCollectorPos,
-                            powerUpPos: powerUp.position,
-                            serverDist,
-                            clientDist,
-                            threshold: COLLECTION_DISTANCE,
-                        });
-                        break;
-                    }
-
-                    // Use the closer position for logging
-                    const collectorPos = serverDist <= clientDist ? serverCollectorPos : clientCollectorPos;
-                    debugLog(
-                        "powerup",
-                        `[SERVER] Distance check passed (using ${
-                            serverDist <= clientDist ? "server" : "client"
-                        } position)`
-                    );
-
-                    debugLog("powerup", `[SERVER] Distance check passed, collecting power-up`);
+                    // Horizontal reach check (power-ups sit at y=50 while dropping).
+                    if (!isWithinCollectionDistance(collectorPos, powerUp.position)) break;
 
                     const collected = handleCollection(powerUpId, collectorId, broadcastToClients);
                     if (!collected) break;
@@ -966,10 +690,12 @@ startSpawnLoop(broadcastToClients);
 let botsPositionInitialized = 0;
 
 // --- BOT AI LOOP (30Hz, every 2 physics ticks at 60Hz) ---
+let botTick = 0;
 // --- TEMP BOT LOCATION DIAGNOSTIC ---
 let lastBotPosLogAt = 0;
 // --- END TEMP BOT LOCATION DIAGNOSTIC ---
 setInterval(() => {
+    botTick++;
     const now = Date.now();
 
     // Wait for all bots to receive their initial position before running AI
@@ -1052,11 +778,8 @@ setInterval(() => {
             const toPowerUpX = dx / (dist || 1);
             const toPowerUpZ = dz / (dist || 1);
             const dot = forwardX * toPowerUpX + forwardZ * toPowerUpZ;
-            // Fix 2: Remove view cone restriction for close-range collection
-            // If within collection distance (3.5m), always target regardless of facing
-            const isWithinReach = dist <= COLLECTION_DISTANCE;
-            if ((dot > BOT_POWERUP_CONE_COS || isWithinReach) && dist < 50 && dist < nearestPowerUpDist) {
-                // 60Â° cone, 50m range (or within reach)
+            if (dot > BOT_POWERUP_CONE_COS && dist < 50 && dist < nearestPowerUpDist) {
+                // 60Â° cone, 50m range
                 nearestPowerUpDist = dist;
                 powerUpTarget = {x: pu.position[0], y: pu.position[1], z: pu.position[2], id: pu.id};
             }
@@ -1067,6 +790,7 @@ setInterval(() => {
             lastBotPosLogAt = now;
             debugLog(
                 "bot",
+                "[BOT SERVER POS] %s (%s) pos=(%.1f, %.1f, %.1f) nearestDist=%s",
                 botId,
                 bot.name,
                 bot.pos?.x ?? 0,
@@ -1079,6 +803,10 @@ setInterval(() => {
 
         // Build list of other bots for separation
         const otherBots = [...bots.values()].filter((b) => b.id !== botId);
+
+        // Get physics state from bot for jump phase tracking
+        const grounded = bot.grounded || false;
+        const velocity = bot.velocity || {x: 0, y: 0, z: 0};
 
         const decision = decideBotAction({
             mind: bot.mind,
@@ -1094,8 +822,8 @@ setInterval(() => {
             powerUpTarget,
             otherBots,
             // Physics state from worker (for jump phase tracking)
-            grounded: bot.grounded || false,
-            velocity: bot.velocity || {x: 0, y: 0, z: 0},
+            grounded,
+            velocity,
         });
 
         const targetPos = decision.targetPos || nearestPlayer || null;
@@ -1106,15 +834,13 @@ setInterval(() => {
             debugLabel: botId,
             personality: bot.mind.personality,
             otherBots,
-            obstacles: worldObstacles,
-            mode: bot.mind.mode,
         });
         // Brain decides slide/jump; edge avoidance stays inside computeBotSteering.
         steering.input.slide = !!decision.wantSlide;
         steering.input.jump = !!decision.wantJump;
         bot.camRot = steering.camRot;
 
-        // Handle bot power-up collection — server-authoritative.
+        // Handle bot power-up collection â€” server-authoritative.
         if (decision.collectPowerUpId && bot.pos) {
             const powerUpId = decision.collectPowerUpId;
             const target = getActivePowerUps().find((pu) => pu.id === powerUpId);
@@ -1138,52 +864,16 @@ setInterval(() => {
                         playerId: botId,
                         powerUp: {category: collected.category, rarity: collected.rarity, expiresAt},
                     });
-                    debugLog(
-                        "powerup",
-                        `[BOT COLLECT] ${botId} (${bot.name}) collected ${collected.category}/${collected.rarity} (id: ${powerUpId})`
-                    );
-                } else {
-                    debugLog(
-                        "powerup",
-                        `[BOT COLLECT FAILED] ${botId} tried to collect ${powerUpId} but handleCollection returned null`
-                    );
                 }
-            } else if (target) {
-                const dist = Math.hypot(bot.pos.x - target.position[0], bot.pos.z - target.position[2]);
-                debugLog("powerup", `[BOT COLLECT REJECT] ${botId} distance check failed`, {
-                    dist,
-                    threshold: COLLECTION_DISTANCE,
-                });
             }
-        }
-
-        // Animation state is now computed authoritatively in physics worker
-        // based on actual physics state (hSpeed, grounded, sliding, jumpPhase)
-        // Server no longer computes bot.anim - physics worker is the authority
-
-        // Bot reconciliation: track sent inputs with sequenceId for acknowledgment
-        const sequenceId = ++botSequenceId;
-        if (!botSentInputs.has(botId)) {
-            botSentInputs.set(botId, new Map());
-        }
-        botSentInputs.get(botId).set(sequenceId, {
-            input: steering.input,
-            rotation: steering.rotation,
-            tick: currentServerTick,
-        });
-        // Limit history size
-        if (botSentInputs.get(botId).size > BOT_RECONCILIATION_HISTORY) {
-            const oldestSeq = Math.min(...botSentInputs.get(botId).keys());
-            botSentInputs.get(botId).delete(oldestSeq);
         }
 
         worker.postMessage({
             type: "input",
             playerId: botId,
             input: steering.input,
-            rotation: steering.rotation, // Single rotation field (world movement direction)
+            camRot: steering.camRot,
             tick: currentServerTick, // Use authoritative serverTick from physics worker
-            sequenceId, // For reconciliation
             skin: bot.skin || "egg",
         });
     }
@@ -1198,7 +888,7 @@ setInterval(() => {
             return `${b.name}:${b.mind.mode}${style}@${dist}`;
         })
         .join(", ");
-        debugLog("bot", summary);
+        debugLog("bot", "[BOT MODE] %s", summary);
     }
     // --- END TEMP BOT MODE DIAGNOSTIC ---
 }, 1000 / BOT_AI_RATE_HZ); // 30Hz = every 2 physics ticks at 60Hz
