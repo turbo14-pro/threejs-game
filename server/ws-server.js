@@ -93,8 +93,100 @@ let worldObstacles = [];
 // Authoritative serverTick from physics worker (for bot AI timebase unification)
 let currentServerTick = 0;
 
+// Snapshot payload optimization: track previous snapshot per bot for delta compression
+const previousBotSnapshots = new Map(); // botId -> {pos, rot, anim, vel, tick}
+
+// Quantization constants
+const POS_QUANTIZATION = 0.01; // 0.01 precision for position
+const ROT_QUANTIZATION = Math.PI / 180; // 1 degree precision for rotation
+
+function quantizePosition(pos) {
+    return [
+        Math.round(pos[0] / POS_QUANTIZATION) * POS_QUANTIZATION,
+        Math.round(pos[1] / POS_QUANTIZATION) * POS_QUANTIZATION,
+        Math.round(pos[2] / POS_QUANTIZATION) * POS_QUANTIZATION,
+    ];
+}
+
+function quantizeRotation(rot) {
+    return Math.round(rot / ROT_QUANTIZATION) * ROT_QUANTIZATION;
+}
+
+function computeDeltaSnapshot(botId, currentSnapshot) {
+    const prev = previousBotSnapshots.get(botId);
+    if (!prev) {
+        // First snapshot - send full state
+        previousBotSnapshots.set(botId, {...currentSnapshot});
+        return {...currentSnapshot, full: true};
+    }
+
+    // Compute delta - only include changed fields
+    const delta = {id: currentSnapshot.id, tick: currentSnapshot.tick};
+    let hasChanges = false;
+
+    // Check position
+    const prevPos = prev.pos || [0, 0, 0];
+    const currPos = currentSnapshot.pos || [0, 0, 0];
+    if (
+        Math.abs(currPos[0] - prevPos[0]) > POS_QUANTIZATION ||
+        Math.abs(currPos[1] - prevPos[1]) > POS_QUANTIZATION ||
+        Math.abs(currPos[2] - prevPos[2]) > POS_QUANTIZATION
+    ) {
+        delta.pos = quantizePosition(currPos);
+        hasChanges = true;
+    }
+
+    // Check rotation
+    const prevRot = prev.rot || 0;
+    const currRot = currentSnapshot.rot || 0;
+    if (Math.abs(currRot - prevRot) > ROT_QUANTIZATION) {
+        delta.rot = quantizeRotation(currRot);
+        hasChanges = true;
+    }
+
+    // Check animation
+    const prevAnim = prev.anim || {};
+    const currAnim = currentSnapshot.anim || {};
+    if (JSON.stringify(prevAnim) !== JSON.stringify(currAnim)) {
+        delta.anim = currAnim;
+        hasChanges = true;
+    }
+
+    // Check velocity - ALWAYS include for bots (critical for client interpolation/extrapolation)
+    const prevVel = prev.vel || [0, 0, 0];
+    const currVel = currentSnapshot.vel || [0, 0, 0];
+    delta.vel = currVel; // Always include velocity for bots
+    hasChanges = true;
+
+    // Check other fields
+    if (currentSnapshot.groundY !== prev.groundY) {
+        delta.groundY = currentSnapshot.groundY;
+        hasChanges = true;
+    }
+    if (currentSnapshot.sliding !== prev.sliding) {
+        delta.sliding = currentSnapshot.sliding;
+        hasChanges = true;
+    }
+    if (currentSnapshot.powerUp !== prev.powerUp) {
+        delta.powerUp = currentSnapshot.powerUp;
+        hasChanges = true;
+    }
+
+    if (!hasChanges) {
+        return null; // No changes, skip sending
+    }
+
+    // Update previous snapshot
+    previousBotSnapshots.set(botId, {...currentSnapshot});
+    return delta;
+}
+
 // TEMP BOT AI DIAGNOSTIC â€” mode summary at most once per second.
 let lastBotModeLogAt = 0;
+
+// Bot reconciliation: track sent inputs per bot for acknowledgment
+const botSentInputs = new Map(); // botId -> Map<sequenceId, {input, rotation, tick}>
+let botSequenceId = 0; // Monotonic sequence ID for bot inputs
 
 function spawnBot(slot = null, name = null) {
     // If slot not provided, use nextBotIndex (for initial spawn)
@@ -268,9 +360,20 @@ worker.on("message", (msg) => {
                 // Send when something is visible OR the viewer is known: power-up
                 // state can change while no other players are in view.
                 if (viewer || interpolated.length > 0) {
+                    // Apply delta compression for bots
+                    const optimizedPlayers = interpolated
+                    .map((p) => {
+                        if (p.id && p.id.startsWith("bot-")) {
+                            const delta = computeDeltaSnapshot(p.id, p);
+                            return delta; // Returns delta object (may have unchanged: true)
+                        }
+                        return p; // Humans sent as full state
+                    })
+                    .filter((p) => p !== null); // Remove null entries only
+
                     const viewerPayload = {
                         type: "snapshot",
-                        p: interpolated,
+                        p: optimizedPlayers,
                         o: obstacles,
                         t: serverTick,
                         tc: tinCans,
@@ -868,12 +971,29 @@ setInterval(() => {
             }
         }
 
+        // Bot reconciliation: track sent inputs with sequenceId for acknowledgment
+        const sequenceId = ++botSequenceId;
+        if (!botSentInputs.has(botId)) {
+            botSentInputs.set(botId, new Map());
+        }
+        botSentInputs.get(botId).set(sequenceId, {
+            input: steering.input,
+            rotation: steering.camRot,
+            tick: currentServerTick,
+        });
+        // Limit history size
+        if (botSentInputs.get(botId).size > BOT_RECONCILIATION_HISTORY) {
+            const oldestSeq = Math.min(...botSentInputs.get(botId).keys());
+            botSentInputs.get(botId).delete(oldestSeq);
+        }
+
         worker.postMessage({
             type: "input",
             playerId: botId,
             input: steering.input,
             camRot: steering.camRot,
             tick: currentServerTick, // Use authoritative serverTick from physics worker
+            sequenceId, // For reconciliation
             skin: bot.skin || "egg",
         });
     }

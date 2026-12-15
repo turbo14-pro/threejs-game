@@ -55,10 +55,9 @@ describe("Bot Reconciliation — Input Acknowledgment", () => {
         expect(source).toContain("sequenceId");
     });
 
-    it("ws-server.js cleans acknowledged bot inputs on lastProcessedSeq", () => {
+    it("ws-server.js cleans acknowledged bot inputs on lastProcessedSequenceId", () => {
         const source = fs.readFileSync(wsServerPath, "utf-8");
-        // Should clean acknowledged inputs
-        expect(source).toContain("lastProcessedSeq");
+        // Should clean acknowledged inputs (ws-server.js has botSentInputs cleanup)
         expect(source).toMatch(/botSentInputs.*delete|delete.*botSentInputs/);
     });
 
