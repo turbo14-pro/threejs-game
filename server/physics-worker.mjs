@@ -245,6 +245,7 @@ parentPort.on("message", (msg) => {
                 dashPhase: "none",
                 dashPhaseTick: 0,
                 camRot: 0,
+                facingRot: 0, // facingRot for model alignment
                 skin: skin || "egg", // Default to "egg" if not provided
                 anim: {},
                 jumpCount: 0, // Track jump count for double jump support
@@ -291,6 +292,7 @@ parentPort.on("message", (msg) => {
                 dashPhase: "none",
                 dashPhaseTick: 0,
                 camRot: 0,
+                facingRot: 0, // facingRot for model alignment
                 skin: "egg", // Default bot skin to "egg" to match player default
                 anim: {},
                 jumpCount: 0,
@@ -312,13 +314,16 @@ parentPort.on("message", (msg) => {
         }
 
         case "teleport": {
-            const {playerId, pos, force} = msg;
+            const {playerId, pos, force, facingRot} = msg;
             const p = players.get(playerId);
             if (!p) break;
             const body = p.body;
             body.setTranslation({x: pos[0], y: pos[1], z: pos[2]}, true);
             if (force) {
                 body.setLinvel({x: 0, y: 0, z: 0}, true);
+            }
+            if (Number.isFinite(facingRot)) {
+                p.facingRot = facingRot;
             }
             break;
         }
@@ -555,7 +560,7 @@ parentPort.on("message", (msg) => {
         }
 
         case "input": {
-            const {playerId, input, rotation, tick, sequenceId} = msg;
+            const {playerId, input, rot, facingRot, tick, sequenceId} = msg;
             const p = players.get(playerId);
             if (!p) return;
 
@@ -569,17 +574,18 @@ parentPort.on("message", (msg) => {
 
             // Buffer input by client tick
             if (!p.inputBuffer) p.inputBuffer = new Map();
-            p.inputBuffer.set(tick, {input, rotation, skin: msg.skin || p.skin});
+            p.inputBuffer.set(tick, {input, rot, facingRot, skin: msg.skin || p.skin});
             if (p.inputBuffer.size > 120) {
                 const oldestTick = Math.min(...p.inputBuffer.keys());
                 p.inputBuffer.delete(oldestTick);
             }
 
             // Update current input (fallback)
-            p.input = {input, rotation, skin: msg.skin || p.skin};
+            p.input = {input, rot, facingRot, skin: msg.skin || p.skin};
             p.tick = tick;
             p.skin = msg.skin || p.skin;
-            p.rotation = Number.isFinite(rotation) ? rotation : 0;
+            p.rotation = Number.isFinite(rot) ? rot : 0;
+            p.facingRot = Number.isFinite(facingRot) ? facingRot : 0;
             break;
         }
     }
@@ -618,7 +624,7 @@ function simulate() {
 
         if (inputData) {
             const {w, a, s, d, jump, walk, dash, slide} = inputData.input;
-            const rotation = inputData.rotation || p.rotation || 0;
+            const rotation = inputData.rot || p.rotation || 0;
 
             const currentVel = p.body.linvel();
             const currentPos = p.body.translation();
@@ -964,7 +970,8 @@ function simulate() {
     for (const p of players.values()) {
         const pos = p.body.translation();
         const vel = p.body.linvel();
-        const rot = Number.isFinite(p.rotation) ? p.rotation : 0; // Use single rotation field
+        const rot = Number.isFinite(p.rotation) ? p.rotation : 0; // camRot for physics
+        const facingRot = Number.isFinite(p.facingRot) ? p.facingRot : rot; // facingRot for model alignment
         const groundY = getGroundY(pos, obstacles);
 
         const playerData = {
@@ -979,7 +986,8 @@ function simulate() {
                 Number.isFinite(vel.y) ? vel.y : 0,
                 Number.isFinite(vel.z) ? vel.z : 0,
             ],
-            rot: Number.isFinite(rot) ? rot : 0,
+            rot: Number.isFinite(rot) ? rot : 0, // camRot for physics
+            facingRot: Number.isFinite(facingRot) ? facingRot : rot, // facingRot for model alignment
             skin: p.skin,
             anim: p.anim,
             tick: p.tick,

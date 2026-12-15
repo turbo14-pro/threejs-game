@@ -941,15 +941,16 @@ setInterval(() => {
         const steering = computeBotSteering({
             botPos: bot.pos,
             targetPos,
-            camRot: bot.camRot || 0,
+            rot: bot.camRot || 0, // Use camRot as initial rotation
             debugLabel: botId,
             personality: bot.mind.personality,
             otherBots,
+            mode: bot.mind.mode,
         });
         // Brain decides slide/jump; edge avoidance stays inside computeBotSteering.
         steering.input.slide = !!decision.wantSlide;
         steering.input.jump = !!decision.wantJump;
-        bot.camRot = steering.camRot;
+        bot.camRot = steering.rot; // Use rot (camRot) for physics worker
 
         // Handle bot power-up collection â€” server-authoritative.
         if (decision.collectPowerUpId && bot.pos) {
@@ -986,7 +987,8 @@ setInterval(() => {
         }
         botSentInputs.get(botId).set(sequenceId, {
             input: steering.input,
-            rotation: steering.camRot,
+            rot: steering.rot,
+            facingRot: steering.facingRot,
             tick: currentServerTick,
         });
         // Limit history size
@@ -999,7 +1001,8 @@ setInterval(() => {
             type: "input",
             playerId: botId,
             input: steering.input,
-            camRot: steering.camRot,
+            rot: steering.rot, // camRot for physics
+            facingRot: steering.facingRot, // facingRot for model alignment
             tick: currentServerTick, // Use authoritative serverTick from physics worker
             sequenceId, // For reconciliation
             skin: bot.skin || "egg",
