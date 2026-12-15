@@ -443,8 +443,14 @@ wss.on("connection", (ws) => {
 
     debugLog(`[WS SERVER] Client connected: ${playerId}`);
 
-    // Send welcome message with playerId so client can tag inputs
-    ws.send(encode({type: "welcome", playerId}), {binary: true});
+    // Send welcome message with playerId and initial bot positions so client can render bots immediately
+    const initialBots = [...bots.values()].map(bot => ({
+        id: bot.id,
+        name: bot.name,
+        skin: bot.skin,
+        pos: bot.pos || [0, 30, 0], // Default spawn height if not yet initialized
+    }));
+    ws.send(encode({type: "welcome", playerId, bots: initialBots}), {binary: true});
 
     // Tell worker to create a physics body for this player with default skin
     // Username will be sent later via pos message
