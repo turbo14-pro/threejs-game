@@ -19,18 +19,20 @@ import {setLocalPlayerWorldPos, setLocalPlayerWorldVel} from "../World/items/Pow
 import {damageBot, applyBotKnockback, getBotVelocity} from "./botRegistry.js";
 import {BOT_COMBAT} from "./BotAI.jsx";
 import {
-    computeVelocity,
     applyJump,
     applyDash,
     applySlide,
     getGroundedState,
     getGroundY,
     resolveImpact,
-    getWalkSpeed,
-    getSprintSpeed,
     getDashSpeed,
     getSlideSpeed,
+    getWalkSpeed,
+    getSprintSpeed,
+    computeVelocity,
 } from "../../shared/characterControl.js";
+import {usePlayerMovement} from "../../shared/usePlayerMovement.js";
+import {stepJumpState, createInitialJumpState, resetJumpState} from "../../shared/jumpStateMachine.js";
 import {soundManager, computeHitVolume} from "../../utils/SoundManager";
 import {audioFlag} from "../../utils/audioDebugFlags";
 import {useGamepad} from "../../hooks/useGamepad.js";
@@ -147,6 +149,9 @@ export default function PlayerController({sendUpdate, rigidBodyRef: sharedBodyRe
     const netAccumulator = useRef(0);
     const inputHistory = useRef([]); // [{ tick, pos, input, camRot }]
     const sentInputs = useRef(new Map()); // sequenceId -> { tick, pos, input, camRot }
+
+    // --- JUMP STATE MACHINE (shared) ---
+    const jumpState = useRef(createInitialJumpState());
 
     // --- RECONCILIATION LISTENER ---
     useEffect(() => {
@@ -305,10 +310,6 @@ export default function PlayerController({sendUpdate, rigidBodyRef: sharedBodyRe
     // P1-#9: caps how many frames a teleport may keep re-applying (see useFrame).
     const teleportRetries = useRef(0);
     const lastDamageTime = useRef(0);
-    const jumpTimer = useRef(0);
-    const physicsJumpTriggered = useRef(false);
-    const jumpLock = useRef({sprint: false, dir: "for"});
-    const prevJumpingInput = useRef(false);
     const externalForce = useRef(new THREE.Vector3());
     const worldVelocityRef = useRef(new THREE.Vector3());
     const hSpeedRef = useRef(0); // Horizontal velocity, synced from useFrame for animation speed
@@ -824,6 +825,8 @@ export default function PlayerController({sendUpdate, rigidBodyRef: sharedBodyRe
             if (playerGroupRef.current) {
                 playerGroupRef.current.rotation.y = 0;
             }
+            // Reset jump state machine on respawn
+            resetJumpState(jumpState.current);
             try {
                 gl.domElement.requestPointerLock();
             } catch {
@@ -846,6 +849,8 @@ export default function PlayerController({sendUpdate, rigidBodyRef: sharedBodyRe
             if (playerGroupRef.current) {
                 playerGroupRef.current.rotation.y = 0; // Match targetRotationY
             }
+            // Reset jump state machine on kill plane
+            resetJumpState(jumpState.current);
             if (sendUpdate) sendUpdate({pos: [0, 103, 0], force: true});
             return;
         }
@@ -862,44 +867,16 @@ export default function PlayerController({sendUpdate, rigidBodyRef: sharedBodyRe
             stopLoopSound(slideSoundRef);
             return;
         }
-        // Input Aggregation (Keyboard + Mobile) — locked during dash.
-        // Every contributor is sanitized: undefined gamepad axes (disconnected pad),
-        // NaN mobile input, or a corrupt store value would otherwise produce NaN
-        // velocity -> NaN body -> NaN mesh -> PositionalAudio panner throws forever.
-        const finiteNum = (v) => {
-            const n = Number(v);
-            return Number.isFinite(n) ? n : 0;
-        };
-        let moveX, moveZ, walkingInput, jumpingInput, slidingInput;
-        if (isDashing.current || menuOpen) {
-            moveX = 0;
-            moveZ = 0;
-            walkingInput = false;
-            jumpingInput = false;
-            slidingInput = false;
-        } else {
-            // Use shared characterControl computeVelocity for movement
-            const moveInput = {
-                w: keys.forward ? 1 : 0,
-                a: keys.left ? 1 : 0,
-                s: keys.backward ? 1 : 0,
-                d: keys.right ? 1 : 0,
-                mobileInputX: finiteNum(mobileInput.x),
-                mobileInputY: finiteNum(mobileInput.y),
-                gpAxesLx: gp ? finiteNum(gp.axes.lx) : 0,
-                gpAxesLy: gp ? finiteNum(gp.axes.ly) : 0,
-            };
-            // walkingInput must be determined BEFORE calling getSpeed
-            walkingInput = !!(keys.walk || mobileInput.walk || (gp && gp.buttons[6] && gp.buttons[6].pressed));
-            const speed = walkingInput ? getWalkSpeed() : getSprintSpeed();
-            // Assign to existing variables (no const/let - they're already declared above)
-            const vel = computeVelocity(moveInput, rotationY.current, speed);
-            moveX = vel.vx;
-            moveZ = vel.vz;
-            jumpingInput = !!(keys.jump || mobileInput.jump || (gp && gp.buttons[2] && gp.buttons[2].pressed));
-            slidingInput = !!(keys.slide || mobileInput.slide || (gp && gp.buttons[7] && gp.buttons[7].pressed));
-        }
-        const dashInput = !!(keys.dash || mobileInput.dash || (gp && gp.buttons[1] && gp.buttons[1].pressed));
+        // Input Aggregation via usePlayerMovement hook
+        const {moveX, moveZ, walkingInput, jumpingInput, slidingInput, dashInput} = usePlayerMovement({
+            keys: getKeys(),
+            mobileInput,
+            gamepad: gp,
+            rotationY: rotationY.current,
+            walkingInput: false, // determined inside hook
+            isDashing: isDashing.current,
+            menuOpen,
+        });
 
         // Dash cooldown
         if (dashCooldown.current > 0) dashCooldown.current -= delta;
@@ -1231,124 +1208,55 @@ export default function PlayerController({sendUpdate, rigidBodyRef: sharedBodyRe
         // Calculate max jumps from jump power-up only
         const maxJumps = getMaxJumps(powerUp);
 
-        // Jump State Machine
-        let currentPhase = jumpPhase;
+        // --- JUMP STATE MACHINE (shared) ---
+        // Prepare input for shared jump state machine
+        const jumpInput = {
+            delta,
+            currentlyGrounded,
+            veryCloseToGround,
+            jumpingInput,
+            walkingInput,
+            moveDir,
+            currentVelocity,
+        };
+        const jumpConfig = {
+            animConfig,
+            powerUp,
+        };
 
-        if (currentlyGrounded) {
-            setJumpCount(0); // Reset jump count on grounded
-            // Only allow landing if moving DOWN (or flat) and VERY CLOSE to the ground
-            if (
-                (currentPhase === "air" || currentPhase === "doublejump") &&
-                currentVelocity.y <= 0.1 &&
-                veryCloseToGround
-            ) {
-                currentPhase = "land";
-                const landDuration = (animConfig?.jump?.landFrames || 10) / (30 * 1.6);
-                jumpTimer.current = landDuration;
-                soundManager.playPositional("land", playerGroupRef.current, 1.0, 5, 1.0, 50, false);
-            }
+        // Step the shared jump state machine (mutates jumpState.current in place)
+        const jumpResult = stepJumpState(jumpState.current, jumpInput, jumpConfig);
 
-            if (currentPhase === "land" || currentPhase === "none") {
-                if (jumpingInput && Math.abs(currentVelocity.y) < 2.0 && animConfig) {
-                    const config = !walkingInput ? animConfig.run_jump : animConfig.jump;
-                    currentPhase = "launch";
-                    jumpTimer.current = config.launchFrames / 30; // Use JSON values
-                    physicsJumpTriggered.current = false;
-                    setJumpTransitionId((value) => value + 1);
-                    soundManager.playPositional("launch", playerGroupRef.current, 1.0, 5, 1.0, 50, false);
-                } else if (currentPhase === "land") {
-                    jumpTimer.current -= delta;
-                    if (jumpTimer.current <= 0 || (direction.lengthSq() > 0.01 && currentlyGrounded)) {
-                        currentPhase = "none";
-                    }
-                }
-            }
-
-            if (currentPhase === "launch") {
-                jumpTimer.current -= delta;
-                const config = jumpLock.current.sprint ? animConfig.run_jump : animConfig.jump;
-
-                // DYNAMIC LIFTOFF: Trigger physics jump at frame 6 (0.2s) regardless of total launch frames
-                // This provides snappy feedback while the launch animation continues visually.
-                const triggerTime = Math.max(0.05, (config.launchFrames - 6) / 30);
-                if (!physicsJumpTriggered.current && jumpTimer.current <= triggerTime) {
-                    const safeCurVX = Number.isFinite(currentVelocity.x) ? currentVelocity.x : 0;
-                    const safeCurVZ = Number.isFinite(currentVelocity.z) ? currentVelocity.z : 0;
-                    rigidBodyRef.current.setLinvel({x: safeCurVX, y: 38, z: safeCurVZ}, true);
-                    physicsJumpTriggered.current = true;
-                }
-
-                if (jumpTimer.current <= 0) {
-                    currentPhase = "air";
-                }
-            }
-        } else {
-            // We are freely in the air
-            if (currentPhase === "none" || currentPhase === "land") {
-                currentPhase = "air";
-            }
-
-            // DOUBLE JUMP LOGIC
-            if (
-                (currentPhase === "air" || currentPhase === "launch" || currentPhase === "doublejump") &&
-                jumpingInput &&
-                !prevJumpingInput.current &&
-                jumpCount < maxJumps - 1
-            ) {
-                const safeCurVX = Number.isFinite(currentVelocity.x) ? currentVelocity.x : 0;
-                const safeCurVZ = Number.isFinite(currentVelocity.z) ? currentVelocity.z : 0;
-                rigidBodyRef.current.setLinvel({x: safeCurVX, y: 35, z: safeCurVZ}, true);
-                setJumpCount(jumpCount + 1);
-                currentPhase = "doublejump";
-
-                const isBack = jumpLock.current.dir === "bac";
-                const djConfig = isBack ? animConfig?.doublejump_back : animConfig?.doublejump;
-                const frames = djConfig?.frames || 15;
-                jumpTimer.current = Math.max(PLAYER_BASELINE.movement.doubleJumpDuration, frames / 30);
-                setJumpTransitionId((value) => value + 1);
-
-                soundManager.playPositional("jump", playerGroupRef.current, 1.0, 5, 1.0, 50, false); // Add double jump sound
-            }
-
-            if (currentPhase === "doublejump") {
-                jumpTimer.current -= delta;
-                if (jumpTimer.current <= 0) {
-                    currentPhase = "air";
-                }
-            }
-
-            if (currentPhase === "launch") {
-                jumpTimer.current -= delta;
-                const config = jumpLock.current.sprint ? animConfig.run_jump : animConfig.jump;
-
-                // Dynamic liftoff even if we fell off a ledge mid-launch
-                const triggerTime = Math.max(0.05, (config.launchFrames - 6) / 30);
-                if (!physicsJumpTriggered.current && jumpTimer.current <= triggerTime) {
-                    const safeCurVX = Number.isFinite(currentVelocity.x) ? currentVelocity.x : 0;
-                    const safeCurVZ = Number.isFinite(currentVelocity.z) ? currentVelocity.z : 0;
-                    rigidBodyRef.current.setLinvel({x: safeCurVX, y: 30, z: safeCurVZ}, true);
-                    physicsJumpTriggered.current = true;
-                }
-
-                if (jumpTimer.current <= 0) {
-                    currentPhase = "air";
-                }
-            }
+        // Apply physics jump if triggered
+        if (jumpResult.applyPhysicsJump) {
+            const safeCurVX = Number.isFinite(currentVelocity.x) ? currentVelocity.x : 0;
+            const safeCurVZ = Number.isFinite(currentVelocity.z) ? currentVelocity.z : 0;
+            rigidBodyRef.current.setLinvel({x: safeCurVX, y: jumpResult.physicsJumpVelocity, z: safeCurVZ}, true);
         }
 
-        if (jumpPhase !== currentPhase) {
-            // When starting a jump, lock the current walk/dir state for the animation
-            if (
-                jumpPhase === "none" &&
-                (currentPhase === "launch" || currentPhase === "air" || currentPhase === "doublejump")
-            ) {
-                jumpLock.current = {sprint: !walkingInput, dir: moveDir};
-            }
-            setJumpPhase(currentPhase);
+        // Play sound if triggered
+        if (jumpResult.soundTrigger && playerGroupRef.current) {
+            soundManager.playPositional(jumpResult.soundTrigger, playerGroupRef.current, 1.0, 5, 1.0, 50, false);
         }
 
-        // Sync currentPhase ref for the footstep callback
-        currentPhaseRef.current = currentPhase;
+        // Increment jump transition ID if needed
+        if (jumpResult.jumpTransitionIdIncrement) {
+            setJumpTransitionId((value) => value + 1);
+        }
+
+        // Update jump count state from mutated state
+        if (jumpState.current.jumpCount !== jumpCount) {
+            setJumpCount(jumpState.current.jumpCount);
+        }
+
+        // Update phase state from mutated state
+        if (jumpPhase !== jumpState.current.phase) {
+            setJumpPhase(jumpState.current.phase);
+        }
+
+        // Sync refs for footstep callback
+        currentPhaseRef.current = jumpState.current.phase;
+        // Note: jumpLock, physicsJumpTriggered, prevJumpingInput, jumpTimer are now in jumpState.current
 
         // Apply Horizontal Velocity ONLY (preserve vertical velocity)
         // ADDITION: Apply and decay external forces (knockback)
@@ -1493,7 +1401,7 @@ export default function PlayerController({sendUpdate, rigidBodyRef: sharedBodyRe
                         anim: {
                             mv: moving,
                             dir: currentMoveDir,
-                            jp: currentPhase,
+                            jp: jumpPhase,
                             spr: !walkingInput,
                         },
                     });
@@ -1679,7 +1587,6 @@ export default function PlayerController({sendUpdate, rigidBodyRef: sharedBodyRe
             preImpactVelocity.current.set(0, 0, 0);
         }
 
-        prevJumpingInput.current = jumpingInput;
         prevDashInput.current = dashInput;
 
         // --- VICTIM AUTHORITY ---
@@ -2008,19 +1915,14 @@ export default function PlayerController({sendUpdate, rigidBodyRef: sharedBodyRe
                             ? getPowerUpEffect("speed", powerUp.rarity, "knockbackReduction")
                             : 1,
                 }}>
-                {/* UNIFIED COLLIDER (Hidden Debug) */}
+                {/* UNIFIED COLLIDER position y=0; y=-2.5 will cause the collider to embed in the ground */}
                 <CapsuleCollider
                     args={[1.5, 1]}
                     position={[0, 0, 0]}
                     friction={0}
                     frictionCombineRule={1}
-                    restitution={0}>
-                    {/* <mesh>
-          <capsuleGeometry args={[1.5, 1]} />
-          <meshStandardMaterial color="purple" transparent opacity={0.3} depthTest={false} />
-        </mesh> */}
-                </CapsuleCollider>
-
+                    restitution={0}></CapsuleCollider>
+                {/* Group for playerModel position y=-2.5; y=0 will leave the player hovering of the ground. */}
                 <group ref={playerGroupRef} name="localPlayer" position={[0, -2.5, 0]}>
                     {isDashingVisual ? (
                         <PlayerModel
@@ -2037,9 +1939,9 @@ export default function PlayerController({sendUpdate, rigidBodyRef: sharedBodyRe
                     ) : (
                         <PlayerModel
                             isMoving={jumpPhase === "none" ? isMoving : true}
-                            moveDir={jumpPhase === "none" ? moveDir : jumpLock.current.dir}
+                            moveDir={jumpPhase === "none" ? moveDir : jumpState.current.jumpLock.dir}
                             jumpPhase={jumpPhase}
-                            isSprinting={jumpPhase === "none" ? !isWalking : jumpLock.current.sprint}
+                            isSprinting={jumpPhase === "none" ? !isWalking : jumpState.current.jumpLock.sprint}
                             isSliding={isSliding}
                             hSpeed={hSpeedRef.current}
                             onFootstep={playFootstep}
