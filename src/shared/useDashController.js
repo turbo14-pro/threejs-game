@@ -20,17 +20,23 @@ export function useDashController({
     triggerRipple,
     soundManager: soundManagerParam,
     audioFlag,
+    // State fields passed in for persistence across calls
+    dashDir,
+    dashStartPos,
+    dashSoundRef,
+    dashFadeRef,
+    isDashingVisual,
 } = {}) {
     // Initialize state if not provided
     const state = {
         isDashing: isDashing ?? false,
         dashCooldown: dashCooldown ?? 0,
         prevDashInput: prevDashInput ?? false,
-        dashDir: { x: 0, y: 0, z: 0 },
-        dashStartPos: { x: 0, y: 0, z: 0 },
-        dashSoundRef: null,
-        dashFadeRef: false,
-        isDashingVisual: false,
+        dashDir: dashDir ?? { x: 0, y: 0, z: 0 },
+        dashStartPos: dashStartPos ?? { x: 0, y: 0, z: 0 },
+        dashSoundRef: dashSoundRef ?? null,
+        dashFadeRef: dashFadeRef ?? false,
+        isDashingVisual: isDashingVisual ?? false,
         activateDash: false,
     };
 
