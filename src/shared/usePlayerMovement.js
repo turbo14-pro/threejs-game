@@ -32,19 +32,22 @@ export function usePlayerMovement({
     };
 
     // Aggregate inputs
+    // Note: mobileInputY is negated because computeVelocity does moveZ = s - w - mobileInputY
+    // So mobileInput.y = -1 (forward) should give moveZ = -(-1) = 1, but we want forward = negative Z
+    // Therefore we negate: mobileInputY: -finite(mobileInput.y)
     const moveInput = {
         w: keys.forward ? 1 : 0,
         a: keys.left ? 1 : 0,
         s: keys.backward ? 1 : 0,
         d: keys.right ? 1 : 0,
         mobileInputX: finite(mobileInput.x),
-        mobileInputY: finite(mobileInput.y),
+        mobileInputY: -finite(mobileInput.y), // Negate: y=-1 (forward) -> moveZ = -(-1) = 1, but we want negative Z
         gpAxesLx: gamepad ? finite(gamepad.axes?.lx) : 0,
         gpAxesLy: gamepad ? finite(gamepad.axes?.ly) : 0,
     };
 
-    // walkingInput determined before speed
-    const walk = walkingInput || (gamepad && gamepad.buttons?.[6]?.pressed);
+    // walkingInput determined before speed (checks keys, mobile, gamepad)
+    const walk = walkingInput || keys.walk || mobileInput.walk || (gamepad && gamepad.buttons?.[6]?.pressed);
 
     const speed = walk ? getWalkSpeed() : getSprintSpeed();
     const {vx: moveX, vz: moveZ} = computeVelocity(moveInput, rotationY, speed);
