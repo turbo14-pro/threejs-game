@@ -318,10 +318,7 @@ export default function PlayerController({sendUpdate, rigidBodyRef: sharedBodyRe
     // P1-#9: caps how many frames a teleport may keep re-applying (see useFrame).
     const teleportRetries = useRef(0);
     const lastDamageTime = useRef(0);
-    const jumpTimer = useRef(0);
-    const physicsJumpTriggered = useRef(false);
-    const jumpLock = useRef({sprint: false, dir: "for"});
-    const prevJumpingInput = useRef(false);
+    
     const externalForce = useRef(new THREE.Vector3());
     const worldVelocityRef = useRef(new THREE.Vector3());
     const hSpeedRef = useRef(0); // Horizontal velocity, synced from useFrame for animation speed
@@ -1191,123 +1188,11 @@ export default function PlayerController({sendUpdate, rigidBodyRef: sharedBodyRe
         // Store jumpResult in ref for access in JSX
         jumpResultRef.current = jumpResult;
 
-        // Calculate max jumps from jump power-up only
-        const maxJumps = getMaxJumps(powerUp);
-
-        // Jump State Machine
-        let currentPhase = jumpPhase;
-
-        if (currentlyGrounded) {
-            setJumpCount(0); // Reset jump count on grounded
-            // Only allow landing if moving DOWN (or flat) and VERY CLOSE to the ground
-            if (
-                (currentPhase === "air" || currentPhase === "doublejump") &&
-                currentVelocity.y <= 0.1 &&
-                veryCloseToGround
-            ) {
-                currentPhase = "land";
-                const landDuration = (animConfig?.jump?.landFrames || 10) / (30 * 1.6);
-                jumpTimer.current = landDuration;
-                soundManager.playPositional("land", playerGroupRef.current, 1.0, 5, 1.0, 50, false);
-            }
-
-            if (currentPhase === "land" || currentPhase === "none") {
-                if (jumpingInput && Math.abs(currentVelocity.y) < 2.0 && animConfig) {
-                    const config = !walkingInput ? animConfig.run_jump : animConfig.jump;
-                    currentPhase = "launch";
-                    jumpTimer.current = config.launchFrames / 30; // Use JSON values
-                    physicsJumpTriggered.current = false;
-                    setJumpTransitionId((value) => value + 1);
-                    soundManager.playPositional("launch", playerGroupRef.current, 1.0, 5, 1.0, 50, false);
-                } else if (currentPhase === "land") {
-                    jumpTimer.current -= delta;
-                    if (jumpTimer.current <= 0 || (direction.lengthSq() > 0.01 && currentlyGrounded)) {
-                        currentPhase = "none";
-                    }
-                }
-            }
-
-            if (currentPhase === "launch") {
-                jumpTimer.current -= delta;
-                const config = jumpLock.current.sprint ? animConfig.run_jump : animConfig.jump;
-
-                // DYNAMIC LIFTOFF: Trigger physics jump at frame 6 (0.2s) regardless of total launch frames
-                // This provides snappy feedback while the launch animation continues visually.
-                const triggerTime = Math.max(0.05, (config.launchFrames - 6) / 30);
-                if (!physicsJumpTriggered.current && jumpTimer.current <= triggerTime) {
-                    const safeCurVX = Number.isFinite(currentVelocity.x) ? currentVelocity.x : 0;
-                    const safeCurVZ = Number.isFinite(currentVelocity.z) ? currentVelocity.z : 0;
-                    rigidBodyRef.current.setLinvel({x: safeCurVX, y: 38, z: safeCurVZ}, true);
-                    physicsJumpTriggered.current = true;
-                }
-
-                if (jumpTimer.current <= 0) {
-                    currentPhase = "air";
-                }
-            }
-        } else {
-            // We are freely in the air
-            if (currentPhase === "none" || currentPhase === "land") {
-                currentPhase = "air";
-            }
-
-            // DOUBLE JUMP LOGIC
-            if (
-                (currentPhase === "air" || currentPhase === "launch" || currentPhase === "doublejump") &&
-                jumpingInput &&
-                !prevJumpingInput.current &&
-                jumpCount < maxJumps - 1
-            ) {
-                const safeCurVX = Number.isFinite(currentVelocity.x) ? currentVelocity.x : 0;
-                const safeCurVZ = Number.isFinite(currentVelocity.z) ? currentVelocity.z : 0;
-                rigidBodyRef.current.setLinvel({x: safeCurVX, y: 35, z: safeCurVZ}, true);
-                setJumpCount(jumpCount + 1);
-                currentPhase = "doublejump";
-
-                const isBack = jumpLock.current.dir === "bac";
-                const djConfig = isBack ? animConfig?.doublejump_back : animConfig?.doublejump;
-                const frames = djConfig?.frames || 15;
-                jumpTimer.current = Math.max(PLAYER_BASELINE.movement.doubleJumpDuration, frames / 30);
-                setJumpTransitionId((value) => value + 1);
-
-                soundManager.playPositional("jump", playerGroupRef.current, 1.0, 5, 1.0, 50, false); // Add double jump sound
-            }
-
-            if (currentPhase === "doublejump") {
-                jumpTimer.current -= delta;
-                if (jumpTimer.current <= 0) {
-                    currentPhase = "air";
-                }
-            }
-
-            if (currentPhase === "launch") {
-                jumpTimer.current -= delta;
-                const config = jumpLock.current.sprint ? animConfig.run_jump : animConfig.jump;
-
-                // Dynamic liftoff even if we fell off a ledge mid-launch
-                const triggerTime = Math.max(0.05, (config.launchFrames - 6) / 30);
-                if (!physicsJumpTriggered.current && jumpTimer.current <= triggerTime) {
-                    const safeCurVX = Number.isFinite(currentVelocity.x) ? currentVelocity.x : 0;
-                    const safeCurVZ = Number.isFinite(currentVelocity.z) ? currentVelocity.z : 0;
-                    rigidBodyRef.current.setLinvel({x: safeCurVX, y: 30, z: safeCurVZ}, true);
-                    physicsJumpTriggered.current = true;
-                }
-
-                if (jumpTimer.current <= 0) {
-                    currentPhase = "air";
-                }
-            }
-        }
-
-        if (jumpPhase !== currentPhase) {
-            // When starting a jump, lock the current walk/dir state for the animation
-            if (
-                jumpPhase === "none" &&
-                (currentPhase === "launch" || currentPhase === "air" || currentPhase === "doublejump")
-            ) {
-                jumpLock.current = {sprint: !walkingInput, dir: moveDir};
-            }
-            setJumpPhase(currentPhase);
+        // Apply physics jump if triggered by hook
+        if (jumpResult.applyPhysicsJump) {
+            const safeCurVX = Number.isFinite(currentVelocity.x) ? currentVelocity.x : 0;
+            const safeCurVZ = Number.isFinite(currentVelocity.z) ? currentVelocity.z : 0;
+            rigidBodyRef.current.setLinvel({x: safeCurVX, y: jumpResult.physicsJumpVelocity, z: safeCurVZ}, true);
         }
 
         // Increment jump transition ID if needed
@@ -1656,8 +1541,6 @@ export default function PlayerController({sendUpdate, rigidBodyRef: sharedBodyRe
         } else if (!isSliding) {
             preImpactVelocity.current.set(0, 0, 0);
         }
-
-        prevJumpingInput.current = jumpingInput;
 
         // --- VICTIM AUTHORITY ---
         // If we were recently hit, we need to send our position more frequently
