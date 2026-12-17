@@ -8,12 +8,9 @@ import {useGameStore} from "../../store/useGameStore";
 import {useShallow} from "zustand/react/shallow";
 import {
     PLAYER_BASELINE,
-    canUseDash,
-    getDashConfig,
     getMaxJumps,
     getPowerUpEffect,
     getActionIntensity,
-    shouldEndDash,
 } from "../../config/playerConfig";
 import {setLocalPlayerWorldPos, setLocalPlayerWorldVel} from "../World/items/PowerUpCoin.jsx";
 import {damageBot, applyBotKnockback, getBotVelocity} from "./botRegistry.js";
@@ -31,6 +28,7 @@ import {
     getDashSpeed,
     getSlideSpeed,
 } from "../../shared/characterControl.js";
+import {useDashController} from "../../shared/useDashController.js";
 import {soundManager, computeHitVolume} from "../../utils/SoundManager";
 import {audioFlag} from "../../utils/audioDebugFlags";
 import {useGamepad} from "../../hooks/useGamepad.js";
@@ -136,10 +134,10 @@ export default function PlayerController({sendUpdate, rigidBodyRef: sharedBodyRe
     const setPlayerAnimations = useGameStore((state) => state.setPlayerAnimations);
     const targetRotationY = useRef(Math.PI);
     const [jumpCount, setJumpCount] = useState(0);
-    const isDashing = useRef(false);
     const [isDashingVisual, setIsDashingVisual] = useState(false);
-    const dashCooldown = useRef(0);
     const prevDashInput = useRef(false);
+    const isDashing = useRef(false);
+    const dashCooldown = useRef(0);
     const dashDir = useRef(new THREE.Vector3());
     const dashStartPos = useRef(new THREE.Vector3());
     const netTick = useRef(0);
@@ -351,6 +349,7 @@ export default function PlayerController({sendUpdate, rigidBodyRef: sharedBodyRe
     const intendedSlideDuration = useRef(0.6); // The slide duration set at slide start
     const dashSoundRef = useRef(null); // Reference to fade dash sound
     const dashFadeRef = useRef(false); // True while dash sound is fading out
+    
 
     // Baseline movement speeds (from PLAYER_BASELINE) — used by the footstep callback
     // which lives outside useFrame and needs stable references.
@@ -901,85 +900,44 @@ export default function PlayerController({sendUpdate, rigidBodyRef: sharedBodyRe
         }
         const dashInput = !!(keys.dash || mobileInput.dash || (gp && gp.buttons[1] && gp.buttons[1].pressed));
 
-        // Dash cooldown
-        if (dashCooldown.current > 0) dashCooldown.current -= delta;
+        // Use dash controller hook
+        const dashResult = useDashController({
+            dashInput,
+            prevDashInput: prevDashInput.current,
+            isDashing: isDashing.current,
+            dashCooldown: dashCooldown.current,
+            rotationY: rotationY.current,
+            rigidBodyRef,
+            playerGroupRef,
+            delta,
+            powerUp: useGameStore.getState().powerUp,
+            setDashBlur: useGameStore.getState().setDashBlur,
+            triggerRipple: useGameStore.getState().triggerRipple,
+            soundManager,
+            audioFlag,
+        });
 
-        // Dash activation
-        if (dashInput && !prevDashInput.current && !isDashing.current && dashCooldown.current <= 0) {
-            const dashPowerUp = useGameStore.getState().powerUp;
-            if (canUseDash(dashPowerUp)) {
-                isDashing.current = true;
-                setIsDashingVisual(true);
-                dashStartPos.current.copy(rigidBodyRef.current.translation());
-                // Store dash direction in camera forward (flat on XZ)
-                dashDir.current = new THREE.Vector3(0, 0, -1).applyAxisAngle(
-                    new THREE.Vector3(0, 1, 0),
-                    rotationY.current
-                );
-                // Lock player visual rotation to face dash direction (does NOT touch camera)
-                targetRotationY.current = Math.atan2(dashDir.current.x, dashDir.current.z);
-                if (playerGroupRef.current) {
-                    const targetQuat = new THREE.Quaternion().setFromAxisAngle(
-                        new THREE.Vector3(0, 1, 0),
-                        targetRotationY.current
-                    );
-                    playerGroupRef.current.quaternion.copy(targetQuat);
-                }
-                // Snap pre-dash velocity to zero so dash speed is clean
-                const preDashVel = rigidBodyRef.current.linvel();
-                const safePreDashY = Number.isFinite(preDashVel.y) ? preDashVel.y : 0;
-                rigidBodyRef.current.setLinvel({x: 0, y: safePreDashY, z: 0}, true);
-                // Enable radial blur
-                useGameStore.getState().setDashBlur(true);
-                // Trigger rippleDisplace on dash (not shockwave)
-                triggerRipple();
-                debugLog(
-                    "powerup",
-                    "DASH ACTIVATED — powerUp:",
-                    dashPowerUp?.category || "none",
-                    dashPowerUp?.rarity || "none"
-                );
-                // --- Dash sound (same strategy as slide sound) ---
-                // Release any existing dash sound so a fresh one plays on every dash start.
-                if (dashSoundRef.current) {
-                    stopLoopSound(dashSoundRef);
-                    dashSoundRef.current = null;
-                }
-                dashSoundRef.current = soundManager.playPositional(
-                    "dash",
-                    playerGroupRef.current,
-                    1.0,
-                    5,
-                    1.0,
-                    50,
-                    false
-                );
-            }
+        // Update refs from hook
+        isDashing.current = dashResult.isDashing;
+        dashCooldown.current = dashResult.dashCooldown;
+        prevDashInput.current = dashResult.prevDashInput;
+        dashDir.current.set(dashResult.dashDir.x, dashResult.dashDir.y, dashResult.dashDir.z);
+        dashStartPos.current.set(dashResult.dashStartPos.x, dashResult.dashStartPos.y, dashResult.dashStartPos.z);
+        dashSoundRef.current = dashResult.dashSoundRef;
+        dashFadeRef.current = dashResult.dashFadeRef;
+
+        // Update visual state
+        if (dashResult.isDashingVisual !== isDashingVisual) {
+            setIsDashingVisual(dashResult.isDashingVisual);
         }
 
-        // Dash timer + wall collision stop
-        if (isDashing.current) {
-            // Stop dash if horizontal speed drops (hit a wall)
-            const vel = rigidBodyRef.current.linvel();
-            const hSpeed = Math.sqrt(vel.x * vel.x + vel.z * vel.z);
-            const dashConfig = getDashConfig(useGameStore.getState().powerUp?.rarity);
-            const currentPos = rigidBodyRef.current.translation();
-            const travelDistance = Math.sqrt(
-                (currentPos.x - dashStartPos.current.x) ** 2 + (currentPos.z - dashStartPos.current.z) ** 2
+        // Apply visual rotation lock during dash
+        if (dashResult.targetRotationY !== null && playerGroupRef.current) {
+            const targetQuat = new THREE.Quaternion().setFromAxisAngle(
+                new THREE.Vector3(0, 1, 0),
+                dashResult.targetRotationY
             );
-            if (shouldEndDash({travelDistance, maxDistance: dashConfig.maxDistance, hSpeed})) {
-                isDashing.current = false;
-                setIsDashingVisual(false);
-                dashCooldown.current = getDashConfig(useGameStore.getState().powerUp?.rarity).cooldown;
-                const safeY = Number.isFinite(vel.y) ? vel.y : 0;
-                rigidBodyRef.current.setLinvel({x: 0, y: safeY, z: 0}, true);
-                useGameStore.getState().setDashBlur(false);
-                debugLog("dash", "DASH ENDED");
-                // Start rapid fade-out of the dash sound when dash ends.
-                if (dashSoundRef.current) {
-                    dashFadeRef.current = true;
-                }
-            }
+            playerGroupRef.current.quaternion.copy(targetQuat);
         }
 
         // Reliable ground detection via ShapeCast (SphereCast)
@@ -1166,32 +1124,6 @@ export default function PlayerController({sendUpdate, rigidBodyRef: sharedBodyRe
             slideSoundRef.current = null;
         }
 
-        // Rapid fade-out of the dash sound — runs every frame until volume reaches 0.
-        // Gated by dashFadeRef (not isDashing) so the fade continues across frames
-        // after the dash has ended.
-        if (dashFadeRef.current && dashSoundRef.current) {
-            try {
-                // THREE.Audio uses .volume property, not .getVolume() method
-                // Rapid fade: drop volume by ~5 per second (0.05 per 10ms frame)
-                const cur = Number.isFinite(dashSoundRef.current.volume) ? dashSoundRef.current.volume : 1.0;
-                const next = Math.max(0, cur - 6 * delta);
-                dashSoundRef.current.volume = next;
-                if (next <= 0.01) {
-                    stopLoopSound(dashSoundRef);
-                    dashSoundRef.current = null;
-                    dashFadeRef.current = false;
-                }
-            } catch {
-                stopLoopSound(dashSoundRef);
-                dashSoundRef.current = null;
-                dashFadeRef.current = false;
-            }
-        } else if (dashSoundRef.current && !dashFadeRef.current) {
-            // Dash is still active and the sound is playing — let it play through.
-            // Do NOT release it here; the one-shot will stop on its own via onEnded,
-            // or be faded out when dashFadeRef becomes true (dash ended).
-        }
-
         // 3. PASSIVE REGENERATION (Heals if not damaged for 5s)
         if (Date.now() - lastDamageTime.current > 5000 && playerHealth < 100) {
             healPlayer(10 * delta); // Heal 10 HP per second
@@ -1354,10 +1286,9 @@ export default function PlayerController({sendUpdate, rigidBodyRef: sharedBodyRe
         // ADDITION: Apply and decay external forces (knockback)
         let finalX, finalZ;
         if (isDashing.current) {
-            const dashConfig = getDashConfig(useGameStore.getState().powerUp?.rarity);
-            const dashVelocity = dashConfig.baseSpeed * dashConfig.speedMultiplier;
-            finalX = dashDir.current.x * dashVelocity;
-            finalZ = dashDir.current.z * dashVelocity;
+            // Use dashResult from hook for velocity
+            finalX = dashResult.finalX;
+            finalZ = dashResult.finalZ;
         } else {
             // moveX/moveZ are already world-space velocities from computeVelocity
             finalX = moveX + externalForce.current.x;
@@ -1680,7 +1611,6 @@ export default function PlayerController({sendUpdate, rigidBodyRef: sharedBodyRe
         }
 
         prevJumpingInput.current = jumpingInput;
-        prevDashInput.current = dashInput;
 
         // --- VICTIM AUTHORITY ---
         // If we were recently hit, we need to send our position more frequently
