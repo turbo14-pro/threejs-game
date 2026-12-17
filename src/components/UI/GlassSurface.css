@@ -53,6 +53,89 @@
     border-radius: var(--glass-radius);
 }
 
+/* Sheen wrapper - direct child of .glass-surface, fills the entire glass surface including padding area */
+.glass-surface__sheen-wrapper {
+    position: absolute;
+    inset: 0;
+    z-index: 3; /* Behind content (z-index: 4), above canvas/svg (z-index: 2) */
+    pointer-events: none; /* Doesn't interfere with button hover/click */
+    border-radius: var(--glass-radius);
+    overflow: hidden; /* Clips the sheen to the glass shape */
+}
+
+/* 
+   FOIL LAYER - Holographic foil gradient that shifts with tilt
+   Inspired by Stellix Holo Card: uses background-position to move gradient
+   --mx: mouse/tilt X offset (-50 to 50), --my: mouse/tilt Y offset (-50 to 50)
+   --rx: rotation X for gradient angle shift
+*/
+.glass-surface__foil {
+    position: absolute;
+    inset: 0;
+    background: linear-gradient(
+        calc(115deg + var(--rx, 0deg) * 1.2),
+        transparent 20%,
+        rgba(255, 60, 200, 0.18) 34%,
+        rgba(120, 90, 255, 0.22) 44%,
+        rgba(60, 220, 255, 0.22) 54%,
+        rgba(90, 255, 170, 0.18) 64%,
+        transparent 80%
+    );
+    background-size: 220% 220%;
+    background-position: calc(50% + var(--mx, 0) * 1%) calc(50% + var(--my, 0) * 1%);
+    mix-blend-mode: screen;
+    pointer-events: none;
+    opacity: 0.9;
+}
+
+/* FOIL LINES - Fine iridescent lines that rotate with tilt */
+.glass-surface__foil-lines {
+    position: absolute;
+    inset: 0;
+    opacity: 0.12;
+    mix-blend-mode: overlay;
+    pointer-events: none;
+    background: repeating-linear-gradient(
+        calc(25deg + var(--rx, 0deg) * 0.8),
+        rgba(255, 255, 255, 0.5) 0 1px,
+        transparent 1px 5px
+    );
+}
+
+/* GLARE LAYER - Moving spotlight that follows the tilt
+   Radial gradient positioned at the "light source" position
+*/
+.glass-surface__glare {
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+    background: radial-gradient(
+        800px 800px at calc(50% + var(--mx, 0) * 1%) calc(50% + var(--my, 0) * 1%),
+        rgba(255, 255, 255, 0.25),
+        transparent 55%
+    );
+    mix-blend-mode: screen;
+    opacity: 0.8;
+}
+
+/* SHEEN OVERLAY - Primary reflection gradient (stationary relative to light) */
+.glass-surface__sheen {
+    position: absolute;
+    inset: 0;
+    background: linear-gradient(
+        var(--sheen-angle, 120deg),
+        transparent calc(var(--px, 30%)-5%),
+        var(--sheen-color, rgba(255, 255, 255, 1)) var(--px, 30%),
+        transparent calc(var(--px, 30%)+5%)
+    );
+    background-size: 100% 100%;
+    opacity: 0.6;
+    /* Counter-rotate to keep reflection stationary relative to light source */
+    transform-origin: center center;
+    will-change: transform, opacity;
+    transition: opacity 0.3s ease;
+}
+
 .glass-surface__content {
     position: relative;
 

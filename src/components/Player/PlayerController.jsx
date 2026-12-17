@@ -146,6 +146,19 @@ export default function PlayerController({sendUpdate, rigidBodyRef: sharedBodyRe
     const inputHistory = useRef([]); // [{ tick, pos, input, camRot }]
     const sentInputs = useRef(new Map()); // sequenceId -> { tick, pos, input, camRot }
 
+    // --- JUMP STATE MACHINE (shared) ---
+    const jumpState = useRef(createInitialJumpState());
+    // Store jumpResult in ref for access in JSX (computed in useFrame)
+    const jumpResultRef = useRef({
+        jumpLock: {sprint: false, dir: "for"},
+        jumpPhase: "none",
+        jumpCount: 0,
+        jumpTransitionIdIncrement: false,
+        applyPhysicsJump: false,
+        physicsJumpVelocity: 0,
+        soundTrigger: null,
+    });
+
     // --- RECONCILIATION LISTENER ---
     useEffect(() => {
         const unsubscribe = useGameStore.subscribe(
@@ -1160,6 +1173,22 @@ export default function PlayerController({sendUpdate, rigidBodyRef: sharedBodyRe
 
         // Ground detection already calculated above
 
+        // --- JUMP STATE MACHINE (shared) via useJumpController hook ---
+        const jumpResult = useJumpController(jumpState.current, {
+            currentlyGrounded,
+            veryCloseToGround,
+            jumpingInput,
+            walkingInput,
+            moveDir,
+            currentVelocity,
+            animConfig,
+            powerUp,
+            delta,
+        });
+
+        // Store jumpResult in ref for access in JSX
+        jumpResultRef.current = jumpResult;
+
         // Calculate max jumps from jump power-up only
         const maxJumps = getMaxJumps(powerUp);
 
@@ -1279,8 +1308,24 @@ export default function PlayerController({sendUpdate, rigidBodyRef: sharedBodyRe
             setJumpPhase(currentPhase);
         }
 
-        // Sync currentPhase ref for the footstep callback
-        currentPhaseRef.current = currentPhase;
+        // Increment jump transition ID if needed
+        if (jumpResult.jumpTransitionIdIncrement) {
+            setJumpTransitionId((value) => value + 1);
+        }
+
+        // Update jump count state from mutated state
+        if (jumpResult.jumpCount !== jumpCount) {
+            setJumpCount(jumpResult.jumpCount);
+        }
+
+        // Update phase state from mutated state
+        if (jumpResult.jumpPhase !== jumpPhase) {
+            setJumpPhase(jumpResult.jumpPhase);
+        }
+
+        // Sync refs for footstep callback
+        currentPhaseRef.current = jumpResult.jumpPhase;
+        // Note: jumpLock, physicsJumpTriggered, prevJumpingInput, jumpTimer are now in jumpState.current
 
         // Apply Horizontal Velocity ONLY (preserve vertical velocity)
         // ADDITION: Apply and decay external forces (knockback)
@@ -1967,9 +2012,9 @@ export default function PlayerController({sendUpdate, rigidBodyRef: sharedBodyRe
                     ) : (
                         <PlayerModel
                             isMoving={jumpPhase === "none" ? isMoving : true}
-                            moveDir={jumpPhase === "none" ? moveDir : jumpLock.current.dir}
+                            moveDir={jumpPhase === "none" ? moveDir : jumpResultRef.current.jumpLock.dir}
                             jumpPhase={jumpPhase}
-                            isSprinting={jumpPhase === "none" ? !isWalking : jumpLock.current.sprint}
+                            isSprinting={jumpPhase === "none" ? !isWalking : jumpResultRef.current.jumpLock.sprint}
                             isSliding={isSliding}
                             hSpeed={hSpeedRef.current}
                             onFootstep={playFootstep}

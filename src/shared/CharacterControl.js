@@ -44,7 +44,7 @@ export function computeVelocity(input, camRot, speed) {
     const safeCamRot = Number.isFinite(camRot) ? camRot : 0;
     const safeSpeed = Number.isFinite(speed) && speed > 0 ? speed : 0;
 
-    if (moveX === 0 && moveZ === 0 || safeSpeed === 0) {
+    if ((moveX === 0 && moveZ === 0) || safeSpeed === 0) {
         return {vx: 0, vz: 0};
     }
 
@@ -119,7 +119,7 @@ export function applyJump(currentVy, grounded, jumpCount, maxJumps, delta = 1 / 
     const doublejumpFrames = 15;
     const liftoffDelay = Math.max(0.05, (launchFrames - 6) / 30);
 
-    let phase = 'none';
+    let phase = "none";
     let timer = 0;
     let physicsJumped = true;
     let jumpVel = null;
@@ -127,56 +127,56 @@ export function applyJump(currentVy, grounded, jumpCount, maxJumps, delta = 1 / 
     if (grounded) {
         jumpCount = 0;
 
-        if ((phase === 'air' || phase === 'doublejump') && currentVy <= 0.1) {
-            phase = 'land';
+        if ((phase === "air" || phase === "doublejump") && currentVy <= 0.1) {
+            phase = "land";
             timer = landFrames / (30 * 1.6);
         }
 
-        if (phase === 'land' || phase === 'none') {
+        if (phase === "land" || phase === "none") {
             if (currentVy !== undefined && Math.abs(currentVy) < 2.0) {
-                phase = 'launch';
+                phase = "launch";
                 timer = launchFrames / 30;
                 physicsJumped = false;
-            } else if (phase === 'land') {
+            } else if (phase === "land") {
                 timer -= delta;
-                if (timer <= 0) phase = 'none';
+                if (timer <= 0) phase = "none";
             }
         }
 
-        if (phase === 'launch') {
+        if (phase === "launch") {
             timer -= delta;
             if (!physicsJumped && timer <= liftoffDelay) {
                 jumpVel = jumpVelocity;
                 physicsJumped = true;
             }
-            if (timer <= 0) phase = 'air';
+            if (timer <= 0) phase = "air";
         }
     } else {
-        if (phase === 'none' || phase === 'land') phase = 'air';
+        if (phase === "none" || phase === "land") phase = "air";
 
         if (
-            (phase === 'air' || phase === 'launch' || phase === 'doublejump') &&
+            (phase === "air" || phase === "launch" || phase === "doublejump") &&
             currentVy !== undefined &&
             jumpCount < maxJumps - 1
         ) {
             jumpVel = airJumpVelocity;
             jumpCount += 1;
-            phase = 'doublejump';
+            phase = "doublejump";
             timer = Math.max(doublejumpFrames / 30, 15 / 30);
         }
 
-        if (phase === 'doublejump') {
+        if (phase === "doublejump") {
             timer -= delta;
-            if (timer <= 0) phase = 'air';
+            if (timer <= 0) phase = "air";
         }
 
-        if (phase === 'launch') {
+        if (phase === "launch") {
             timer -= delta;
             if (!physicsJumped && timer <= liftoffDelay) {
                 jumpVel = jumpVelocity;
                 physicsJumped = true;
             }
-            if (timer <= 0) phase = 'air';
+            if (timer <= 0) phase = "air";
         }
     }
 
@@ -215,24 +215,47 @@ export function resolveImpact(a, b, opts = {}) {
     const A = {x: a?.x, z: a?.z, vx: a?.vx, vz: a?.vz};
     const B = {x: b?.x, z: b?.z, vx: b?.vx, vz: b?.vz};
 
-    const hasValidValues = (obj) => obj && Number.isFinite(obj.x) && Number.isFinite(obj.z) && Number.isFinite(obj.vx) && Number.isFinite(obj.vz);
+    const hasValidValues = (obj) =>
+        obj && Number.isFinite(obj.x) && Number.isFinite(obj.z) && Number.isFinite(obj.vx) && Number.isFinite(obj.vz);
     if (!hasValidValues(A) || !hasValidValues(B)) {
-        return {contact: {x: 1, z: 0}, closingSpeed: 0, aggressor: null, victim: null, knockDir: {x: 0, z: 0}, impact: 0};
+        return {
+            contact: {x: 1, z: 0},
+            closingSpeed: 0,
+            aggressor: null,
+            victim: null,
+            knockDir: {x: 0, z: 0},
+            impact: 0,
+        };
     }
 
     const minClosing = opts.minClosingSpeed ?? 2;
     const refSpeed = opts.referenceSpeed ?? 40;
 
-    const ax = A?.x ?? 0, az = A?.z ?? 0, avx = A?.vx ?? 0, avz = A?.vz ?? 0;
-    const bx = B?.x ?? 0, bz = B?.z ?? 0, bvx = B?.vx ?? 0, bvz = B?.vz ?? 0;
+    const ax = A?.x ?? 0,
+        az = A?.z ?? 0,
+        avx = A?.vx ?? 0,
+        avz = A?.vz ?? 0;
+    const bx = B?.x ?? 0,
+        bz = B?.z ?? 0,
+        bvx = B?.vx ?? 0,
+        bvz = B?.vz ?? 0;
 
-    const dx = bx - ax, dz = bz - az;
+    const dx = bx - ax,
+        dz = bz - az;
     const dist = Math.hypot(dx, dz);
 
-    const empty = {contact: {x: 1, z: 0}, closingSpeed: 0, aggressor: null, victim: null, knockDir: {x: 0, z: 0}, impact: 0};
+    const empty = {
+        contact: {x: 1, z: 0},
+        closingSpeed: 0,
+        aggressor: null,
+        victim: null,
+        knockDir: {x: 0, z: 0},
+        impact: 0,
+    };
     if (!(dist > 1e-4)) return empty;
 
-    const nx = dx / dist, nz = dz / dist;
+    const nx = dx / dist,
+        nz = dz / dist;
     const aAlong = avx * nx + avz * nz;
     const bAlong = bvx * nx + bvz * nz;
     const aDrive = Math.max(0, aAlong);

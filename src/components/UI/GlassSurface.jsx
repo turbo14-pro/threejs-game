@@ -118,6 +118,17 @@ export default function GlassSurface({
             const y = lerp(currentY, targetY, lerpFactor);
             card.style.setProperty("--rotateY", x + "deg");
             card.style.setProperty("--rotateX", y + "deg");
+            card.style.setProperty("--posY", x * 10 + "px");
+            card.style.setProperty("--posX", y * 10 + "px");
+            // Set foil/glare position variables (map tilt to -50..50 range)
+            // Max tilt ~35deg maps to ~50% offset
+            const mx = (x / 35) * 50;
+            const my = (y / 35) * 50;
+            card.style.setProperty("--mx", mx.toFixed(1));
+            card.style.setProperty("--my", my.toFixed(1));
+            card.style.setProperty("--rx", x.toFixed(1));
+            const px = 50 - (x / 35) * 50;
+            card.style.setProperty("--px", px.toFixed(1) + "%");
             rafId = requestAnimationFrame(update);
         };
         rafId = requestAnimationFrame(update);
@@ -127,7 +138,34 @@ export default function GlassSurface({
             document.documentElement.removeEventListener("mouseleave", handleMouseLeave);
             cancelAnimationFrame(rafId);
         };
-    }, [maxTiltAngle, lerpFactor, remap, lerp]);
+    }, [
+        maxTiltAngleX,
+        maxTiltAngleY,
+        maxTiltAngleHoverX,
+        maxTiltAngleHoverY,
+        lerpFactor,
+        lerpFactorHover,
+        floatSpeed,
+        floatAmplitude,
+        remap,
+        lerp,
+    ]);
+
+    const sheenElement = sheen ? (
+        <>
+            <div className="glass-surface__foil" aria-hidden="true" />
+            <div className="glass-surface__foil-lines" aria-hidden="true" />
+            <div className="glass-surface__glare" aria-hidden="true" />
+            <div
+                className="glass-surface__sheen"
+                style={{
+                    "--sheen-color": sheenColor,
+                    "--sheen-angle": `${sheenAngle}deg`,
+                }}
+                aria-hidden="true"
+            />
+        </>
+    ) : null;
 
     return (
         <div ref={surfaceRef} style={{display: "contents"}}>
