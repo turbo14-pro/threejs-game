@@ -29,6 +29,7 @@ import {
     getSlideSpeed,
 } from "../../shared/characterControl.js";
 import {useDashController} from "../../shared/useDashController.js";
+import {useJumpController} from "../../shared/useJumpController.js";
 import {createInitialJumpState} from "../../shared/jumpStateMachine.js";
 import {soundManager, computeHitVolume} from "../../utils/SoundManager";
 import {audioFlag} from "../../utils/audioDebugFlags";
