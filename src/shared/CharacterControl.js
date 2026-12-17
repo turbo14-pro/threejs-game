@@ -1,4 +1,5 @@
 import {PLAYER_BASELINE} from "../config/playerConfig.js";
+import {MOVEMENT_CONVENTION} from "./movementConventions.js";
 
 export {PLAYER_BASELINE};
 
@@ -52,10 +53,12 @@ export function computeVelocity(input, camRot, speed) {
     const nx = moveX / length;
     const nz = moveZ / length;
 
-    const cos = Math.cos(safeCamRot);
-    const sin = Math.sin(safeCamRot);
-    const vx = (nx * cos + nz * sin) * safeSpeed;
-    const vz = (-nx * sin + nz * cos) * safeSpeed;
+    // Use movementConventions adapter for rotation → direction mapping
+    // Note: nz is negative for forward (w=true gives moveZ=-1), so we use -nz for forward amount
+    const forward = MOVEMENT_CONVENTION.camRotToWorldForward(safeCamRot);
+    const right = MOVEMENT_CONVENTION.camRotToWorldRight(safeCamRot);
+    const vx = (nx * right.x - nz * forward.x) * safeSpeed;
+    const vz = (nx * right.z - nz * forward.z) * safeSpeed;
 
     return {vx, vz};
 }

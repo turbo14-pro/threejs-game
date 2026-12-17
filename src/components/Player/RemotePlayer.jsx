@@ -110,14 +110,27 @@ export default function RemotePlayer({data}) {
         let moveDir = "for";
         if (vel && (vel[0] !== 0 || vel[2] !== 0)) {
             const angle = Math.atan2(vel[0], vel[2]); // angle from forward (z-axis)
-            const deg = (angle * 180 / Math.PI + 360) % 360;
+            const deg = ((angle * 180) / Math.PI + 360) % 360;
             if (deg >= 45 && deg < 135) moveDir = "right";
             else if (deg >= 135 && deg < 225) moveDir = "back";
             else if (deg >= 225 && deg < 315) moveDir = "left";
             else moveDir = "for";
         }
 
-        return {pos, vel, rot, facingRot, groundY, tick, anim, skin, username, full: data.full, unchanged: isUnchanged, moveDir};
+        return {
+            pos,
+            vel,
+            rot,
+            facingRot,
+            groundY,
+            tick,
+            anim,
+            skin,
+            username,
+            full: data.full,
+            unchanged: isUnchanged,
+            moveDir,
+        };
     }, [data]);
 
     // 1. UPDATE BUFFER: When new data arrives, add it to the list.
@@ -228,7 +241,7 @@ export default function RemotePlayer({data}) {
             lastVel.copy(buffer.current[0].vel);
             const soloRot = Number(buffer.current[0].facingRot ?? buffer.current[0].rot);
             targetQuat.setFromAxisAngle(new THREE.Vector3(0, 1, 0), Number.isFinite(soloRot) ? soloRot : 0);
-            
+
             // Use groundY from single snapshot
             const singleGroundY = Number.isFinite(buffer.current[0].groundY) ? buffer.current[0].groundY : -1;
             if (singleGroundY >= 0) {

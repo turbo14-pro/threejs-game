@@ -1,120 +1,117 @@
 import {
-  createGlassSurfaceController,
-  describeFilter,
-  type FilterDescription,
-  type FilterPrimitive,
-  type GlassSurfaceInput,
-  getSurfaceClasses,
-  getSurfaceProperties,
-  resolveOptions,
-  toFilterId,
+    createGlassSurfaceController,
+    describeFilter,
+    type FilterDescription,
+    type FilterPrimitive,
+    type GlassSurfaceInput,
+    getSurfaceClasses,
+    getSurfaceProperties,
+    resolveOptions,
+    toFilterId,
 } from "@imsvidskiy/glass-surface";
 import {
-  type CSSProperties,
-  createElement,
-  type ReactNode,
-  useCallback,
-  useId,
-  useLayoutEffect,
-  useState,
-  useSyncExternalStore,
+    type CSSProperties,
+    createElement,
+    type ReactNode,
+    useCallback,
+    useId,
+    useLayoutEffect,
+    useState,
+    useSyncExternalStore,
 } from "react";
 
 export type GlassSurfaceElement = "div" | "span";
 
 export type GlassSurfaceProps = GlassSurfaceInput & {
-  children?: ReactNode | undefined;
-  className?: string | undefined;
-  element?: GlassSurfaceElement | undefined;
-  height?: CSSProperties["height"] | undefined;
-  style?: CSSProperties | undefined;
-  width?: CSSProperties["width"] | undefined;
+    children?: ReactNode | undefined;
+    className?: string | undefined;
+    element?: GlassSurfaceElement | undefined;
+    height?: CSSProperties["height"] | undefined;
+    style?: CSSProperties | undefined;
+    width?: CSSProperties["width"] | undefined;
+    sheen?: ReactNode | undefined;
 };
 
-function renderPrimitive({ attributes, result, tag }: FilterPrimitive): ReactNode {
-  return createElement(tag, {
-    key: result,
-    result,
-    ...attributes,
-  });
+function renderPrimitive({attributes, result, tag}: FilterPrimitive): ReactNode {
+    return createElement(tag, {
+        key: result,
+        result,
+        ...attributes,
+    });
 }
 
 function renderFilter(filter: FilterDescription | null): ReactNode {
-  if (filter === null) {
-    return null;
-  }
+    if (filter === null) {
+        return null;
+    }
 
-  return (
-    <svg aria-hidden="true" className="glass-surface__filter">
-      <filter {...filter.attributes}>{filter.primitives.map(renderPrimitive)}</filter>
-    </svg>
-  );
+    return (
+        <svg aria-hidden="true" className="glass-surface__filter">
+            <filter {...filter.attributes}>{filter.primitives.map(renderPrimitive)}</filter>
+        </svg>
+    );
 }
 
 export function GlassSurface({
-  children,
-  className,
-  element: Element = "div",
-  height = 80,
-  style,
-  width = 200,
-  ...input
-}: GlassSurfaceProps): ReactNode {
-  const filterId = toFilterId(useId());
-
-  const [controller] = useState(() => {
-    return createGlassSurfaceController(input);
-  });
-
-  const state = useSyncExternalStore(controller.subscribe, controller.getState, controller.getState);
-
-  const options = resolveOptions(input);
-  const filter = describeFilter(filterId, options, state);
-
-  const surfaceClassName = [
-    ...getSurfaceClasses(state),
+    children,
     className,
-  ]
-    .filter(Boolean)
-    .join(" ");
+    element: Element = "div",
+    height = 80,
+    style,
+    width = 200,
+    sheen,
+    ...input
+}: GlassSurfaceProps): ReactNode {
+    const filterId = toFilterId(useId());
 
-  const surfaceStyle: CSSProperties = {
-    ...style,
-    height,
-    width,
-    ...getSurfaceProperties(filterId, options, state),
-  };
+    const [controller] = useState(() => {
+        return createGlassSurfaceController(input);
+    });
 
-  const handleSurface = useCallback(
-    (surface: HTMLElement | null) => {
-      if (surface === null) {
-        return;
-      }
+    const state = useSyncExternalStore(controller.subscribe, controller.getState, controller.getState);
 
-      return controller.mount(surface);
-    },
-    [
-      controller,
-    ]
-  );
+    const options = resolveOptions(input);
+    const filter = describeFilter(filterId, options, state);
 
-  useLayoutEffect(() => {
-    controller.setOptions(input);
-  });
+    const surfaceClassName = [...getSurfaceClasses(state), className].filter(Boolean).join(" ");
 
-  return (
-    <Element className={surfaceClassName} ref={handleSurface} style={surfaceStyle}>
-      {renderFilter(filter)}
+    const surfaceStyle: CSSProperties = {
+        ...style,
+        height,
+        width,
+        ...getSurfaceProperties(filterId, options, state),
+    };
 
-      <canvas className="glass-surface__canvas" />
+    const handleSurface = useCallback(
+        (surface: HTMLElement | null) => {
+            if (surface === null) {
+                return;
+            }
 
-      <span aria-hidden="true" className="glass-surface__frame" />
+            return controller.mount(surface);
+        },
+        [controller]
+    );
 
-      <span aria-hidden="true" className="glass-surface__glow" />
+    useLayoutEffect(() => {
+        controller.setOptions(input);
+    });
 
-      <span aria-hidden="true" className="glass-surface__line" />
+    return (
+        <Element className={surfaceClassName} ref={handleSurface} style={surfaceStyle}>
+            {renderFilter(filter)}
 
-      <Element className="glass-surface__content">{children}</Element>
-    </Element>
-  );
+            <canvas className="glass-surface__canvas" />
+
+            <span aria-hidden="true" className="glass-surface__frame" />
+
+            <span aria-hidden="true" className="glass-surface__glow" />
+
+            <span aria-hidden="true" className="glass-surface__line" />
+
+            {sheen && <span className="glass-surface__sheen-wrapper">{sheen}</span>}
+
+            <Element className="glass-surface__content">{children}</Element>
+        </Element>
+    );
 }

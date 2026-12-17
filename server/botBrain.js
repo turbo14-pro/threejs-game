@@ -10,6 +10,8 @@
  * targetPos into that function and then overrides slide/jump from this output.
  */
 
+import {createInitialJumpState} from "../src/shared/jumpStateMachine.js";
+
 export const ARENA_HALF = 230;
 export const PROXIMITY_RANGE = 30;
 export const CLOSE_RANGE = 8;
@@ -152,10 +154,8 @@ export function createBotMind({name = "bot"} = {}) {
         lastSlideAt: 0,
         rng: null,
         powerUp: null, // { category, rarity, expiresAt } when bot has a power-up
-        // Animation state for snapshot
-        jumpPhase: "none", // "none" | "launch" | "air" | "doublejump" | "land"
-        jumpPhaseTick: 0,
-        jumpCount: 0,
+        // Jump state machine (shared)
+        jumpState: createInitialJumpState(),
         // Slide state tracking (latch + cooldown, mirrors client BotBrain)
         _sliding: false,
         _nextSlide: 0,
@@ -362,24 +362,17 @@ function resolveAttack(mind, botPos, target, now, rng, velocity = {x: 0, y: 0, z
         mind._sliding = false;
     }
 
-    // Jump when target is above or at close range
-    // Velocity-aware: more likely to jump when moving fast to maintain momentum
+    // Jump decision: velocity-aware, rising-edge only
+    // The shared state machine tracks phases; we only signal wantJump on rising edge
+    // The physics worker (authoritative) will handle the actual jump state transitions
     if (dist <= ATTACK_JUMP_RANGE) {
         // Velocity-aware jump: higher chance when moving fast
         const velocityJumpBoost = Math.min(hSpeed / 25, 0.3); // Up to 30% boost at 25+ speed
         const jumpChance = 0.7 + velocityJumpBoost; // Base 70% + velocity boost
         if (rng() < jumpChance) {
             wantJump = true;
-            // Track jump phase for animation (mirrors client logic)
-            if (mind.jumpPhase === "none" || mind.jumpPhase === "land") {
-                mind.jumpPhase = "launch";
-                mind.jumpPhaseTick = now;
-                mind.jumpCount = 1;
-            } else if (mind.jumpPhase === "air" && mind.jumpCount < 2) {
-                mind.jumpPhase = "doublejump";
-                mind.jumpPhaseTick = now;
-                mind.jumpCount++;
-            }
+            // Don't manually manipulate jump state - physics worker is authoritative
+            // The physics worker will see wantJump=true in the input and trigger the jump
         }
     }
 
@@ -483,7 +476,7 @@ export function decideBotAction({
     botPos,
     target = null,
     now = 0,
-    serverTick = null, // Authoritative server tick for timebase unification
+    _serverTick = null, // Authoritative server tick for timebase unification (unused)
     playerRetreating = false,
     playerSliding = false,
     hitRecently = false,
@@ -494,6 +487,8 @@ export function decideBotAction({
     // Physics state from worker (for jump phase tracking)
     grounded = true,
     velocity = {x: 0, y: 0, z: 0},
+    // Animation config for jump timing (shared with physics worker)
+    animConfig = null,
 } = {}) {
     if (!mind) throw new Error("decideBotAction requires a mind");
     const rng = ensureRng(mind);
@@ -505,45 +500,11 @@ export function decideBotAction({
         mind.powerUp = null;
     }
 
-    // --- JUMP PHASE TRACKING (mirrors physics worker) ---
-    // Use serverTick as authoritative timebase when available, fallback to wall-clock
-    // Worker runs at 60Hz (16.67ms/tick), brain runs at 30Hz (every 2 ticks = 33.33ms)
-    // Worker uses: JUMP_LAUNCH_TICKS = 2 (~33ms), JUMP_LAND_TICKS = 2 (~33ms)
-    const JUMP_LAUNCH_MS = 33; // Match worker's 2 ticks at 60Hz
-    const JUMP_LAND_MS = 33; // Match worker's 2 ticks at 60Hz
-    const DOUBLE_JUMP_DURATION = 200; // ms
-
-    // Convert serverTick to ms if provided (authoritative timebase)
-    const authoritativeNow = serverTick !== null ? serverTick * (1000 / 60) : now;
-
-    if (grounded) {
-        mind.jumpCount = 0; // Reset jump count when grounded
-        if ((mind.jumpPhase === "air" || mind.jumpPhase === "doublejump") && velocity.y <= 0.1) {
-            mind.jumpPhase = "land";
-            mind.jumpPhaseTick = authoritativeNow;
-        }
-        if (mind.jumpPhase === "land" && authoritativeNow - mind.jumpPhaseTick >= JUMP_LAND_MS) {
-            mind.jumpPhase = "none";
-        }
-        if (mind.jumpPhase === "launch" && authoritativeNow - mind.jumpPhaseTick >= JUMP_LAUNCH_MS) {
-            if (!grounded) {
-                mind.jumpPhase = "air";
-                mind.jumpPhaseTick = authoritativeNow;
-            }
-        }
-    } else {
-        // Airborne
-        if (mind.jumpPhase === "none" || mind.jumpPhase === "land") {
-            mind.jumpPhase = "air";
-        }
-        if (mind.jumpPhase === "launch" && authoritativeNow - mind.jumpPhaseTick >= JUMP_LAUNCH_MS) {
-            mind.jumpPhase = "air";
-            mind.jumpPhaseTick = authoritativeNow;
-        }
-        if (mind.jumpPhase === "doublejump" && authoritativeNow - mind.jumpPhaseTick >= DOUBLE_JUMP_DURATION) {
-            mind.jumpPhase = "air";
-        }
-    }
+    // --- JUMP PHASE TRACKING ---
+    // Physics worker is the ONLY authority for jump phase.
+    // Bot brain only decides wantJump (boolean) based on game logic.
+    // Jump phase and count are synced from physics worker via ws-server.js.
+    // mind.jumpPhase and mind.jumpCount are updated from snapshots.
 
     // Power-up: always collect when empty; when already holding one,
     // make a seeded chance to go for another.

@@ -32,23 +32,17 @@ const lobbyPlatformBody = world.createRigidBody(lobbyPlatformBodyDesc);
 world.createCollider(RAPIER.ColliderDesc.cuboid(35, 1, 15), lobbyPlatformBody);
 
 // Shared config (imported from main thread via workerData)
-const {PLAYER_BASELINE} = workerData;
+const {animConfig} = workerData;
 
 // Import shared physics functions
-import {
-    computeVelocity,
-    isGrounded,
-    getGroundY,
-    getJumpVelocity,
-    getAirJumpVelocity,
-    getDashSpeed,
-    getSlideSpeed,
-    getSpeed,
-} from "../src/utils/baseGame.js";
+import {computeVelocity, isGrounded, getGroundY, getDashSpeed, getSlideSpeed, getSpeed} from "../src/utils/baseGame.js";
 
 // Import power-up effects/durations for jump count and lifetime handling
-import {POWERUP_DURATIONS, POWERUP_EFFECTS} from "../src/config/playerConfig.js";
+import {POWERUP_DURATIONS} from "../src/config/playerConfig.js";
 import {isPowerUpExpired, getSpeedMultiplier, normalizePowerUp} from "./powerUpEffects.js";
+
+// Import shared jump state machine
+import {stepJumpState, createInitialJumpState, resetJumpState} from "../src/shared/jumpStateMachine.js";
 
 // --- TINCAN STATE (authoritative server simulation) ---
 // Map of tinCanId -> { body, pos, rot, vel, color, isGrounded, spawnPos }
@@ -237,21 +231,18 @@ parentPort.on("message", (msg) => {
                 collider, // Store collider reference for collision detection
                 inputBuffer: new Map(),
                 lastProcessedSequenceId: -1,
-                lastJumpTick: -1,
-                prevJump: false,
                 prevDashInput: false,
-                jumpPhase: "none",
-                jumpPhaseTick: 0,
                 dashPhase: "none",
                 dashPhaseTick: 0,
                 camRot: 0,
                 facingRot: 0, // facingRot for model alignment
                 skin: skin || "egg", // Default to "egg" if not provided
                 anim: {},
-                jumpCount: 0, // Track jump count for double jump support
                 isBot: false, // Track if this is a bot
                 powerUp: null, // { category, rarity } active power-up
                 username: null, // Will be set when client sends pos message
+                // Jump state machine (shared)
+                jumpState: createInitialJumpState(),
                 // Collision tracking for impact resolution
                 lastContactTime: 0,
                 lastContactNormal: {x: 0, z: 0},
@@ -284,23 +275,20 @@ parentPort.on("message", (msg) => {
                 collider, // Store collider reference for collision detection
                 inputBuffer: new Map(),
                 lastProcessedSequenceId: -1,
-                lastJumpTick: -1,
-                prevJump: false,
                 prevDashInput: false,
-                jumpPhase: "none",
-                jumpPhaseTick: 0,
                 dashPhase: "none",
                 dashPhaseTick: 0,
                 camRot: 0,
                 facingRot: 0, // facingRot for model alignment
                 skin: "egg", // Default bot skin to "egg" to match player default
                 anim: {},
-                jumpCount: 0,
                 isBot: true, // Mark as bot
                 botTargetId: null, // Target player ID
                 botLastDecisionTick: 0, // Last tick we made a decision
                 powerUp: null, // { category, rarity } active power-up
                 name: name || playerId, // Bot name for display
+                // Jump state machine (shared)
+                jumpState: createInitialJumpState(),
                 // Collision tracking for impact resolution
                 lastContactTime: 0,
                 lastContactNormal: {x: 0, z: 0},
@@ -325,6 +313,8 @@ parentPort.on("message", (msg) => {
             if (Number.isFinite(facingRot)) {
                 p.facingRot = facingRot;
             }
+            // Reset jump state machine on teleport
+            resetJumpState(p.jumpState);
             break;
         }
 
@@ -632,130 +622,72 @@ function simulate() {
             // Ground Check for Server via shared BaseGame (obstacle-aware)
             const playerIsGrounded = isGrounded(currentPos, obstacles);
 
+            // Very close to ground check (ShapeCast) - matches PlayerController's impact sensor
+            // This prevents premature landing animation when falling from height
+            let veryCloseToGround = false;
+            if (playerIsGrounded) {
+                // Lazy initialize the ground check shape
+                if (!p._groundShape) {
+                    p._groundShape = new RAPIER.Ball(0.3); // Match player radius
+                }
+                const shapeRotation = {w: 1.0, x: 0.0, y: 0.0, z: 0.0};
+                const rayDirG = {x: 0, y: -1, z: 0};
+                const probePos = {x: currentPos.x, y: currentPos.y, z: currentPos.z};
+                const impactHit = world.castShape(
+                    probePos,
+                    shapeRotation,
+                    rayDirG,
+                    p._groundShape,
+                    0.0,
+                    2.6, // Distance from center for capsule (bottom at -2.5)
+                    true,
+                    null,
+                    0x00010001,
+                    null,
+                    p.body
+                );
+                veryCloseToGround = impactHit !== null;
+            }
+
             // Check if player is currently under knockback effect
             const isKnockedBack = p.knockbackUntil && serverTick < p.knockbackUntil;
 
-            // Track jump request from client — persists until server applies impulse
-            const jumpPressed = jump && !p.prevJump;
-            p.prevJump = jump;
-            if (jumpPressed) {
-                p.jumpRequested = true;
-            } else if (!jump) {
-                p.jumpRequested = false;
-            } else {
-                p.jumpRequested = false;
-            }
+            // Prepare input for shared jump state machine
+            const delta = 1 / 60; // 60Hz simulation
+            const jumpInput = {
+                delta,
+                currentlyGrounded: playerIsGrounded,
+                veryCloseToGround,
+                jumpingInput: jump,
+                walkingInput: walk,
+                moveDir: "for", // Server doesn't track moveDir, default to forward
+                currentVelocity: {x: currentVel.x, y: currentVel.y, z: currentVel.z},
+            };
+            const jumpConfig = {
+                animConfig,
+                powerUp: p.powerUp,
+            };
 
-            // Apply Jump (set velocity matching client's jumpVelocity)
-            // Allow double jump while airborne if jumpCount < maxJumps
-            // Power-up jump tokens increase maxJumps (bronze=3, silver=4, gold=5, diamond=6)
-            const baseMaxJumps = PLAYER_BASELINE.movement.maxJumps || 2;
-            let maxJumps = baseMaxJumps;
-            if (p.powerUp?.category === "jump" && p.powerUp.rarity) {
-                const jumpCountEffect = POWERUP_EFFECTS?.jump?.[p.powerUp.rarity]?.jumpCount;
-                if (jumpCountEffect) maxJumps = jumpCountEffect;
-            }
-            const canJump =
-                p.jumpRequested &&
-                (!p.lastJumpTick || serverTick - p.lastJumpTick > 20) &&
-                (playerIsGrounded || p.jumpCount < maxJumps);
+            // Step the shared jump state machine (mutates p.jumpState in place)
+            const jumpResult = stepJumpState(p.jumpState, jumpInput, jumpConfig);
 
-            if (canJump) {
-                const jumpVel = playerIsGrounded ? getJumpVelocity() : getAirJumpVelocity();
-                p.body.setLinvel({x: currentVel.x, y: jumpVel, z: currentVel.z}, true);
+            // Apply physics jump if triggered
+            if (jumpResult.applyPhysicsJump) {
+                const safeCurVX = Number.isFinite(currentVel.x) ? currentVel.x : 0;
+                const safeCurVZ = Number.isFinite(currentVel.z) ? currentVel.z : 0;
+                p.body.setLinvel({x: safeCurVX, y: jumpResult.physicsJumpVelocity, z: safeCurVZ}, true);
                 p.lastJumpTick = serverTick;
-                p.jumpRequested = false; // Consume the request
-                p.jumpPhase = "launch";
-                p.jumpPhaseTick = serverTick;
-                // Update anim state for remote players
-                p.anim = {...p.anim, jp: "launch"};
-                // Set currentVel.y to jumpVelocity so setLinvel below preserves it
-                currentVel.y = getJumpVelocity();
-                // Increment jump count (grounded jump resets to 1, air jump increments)
-                if (playerIsGrounded) {
-                    p.jumpCount = 1;
-                } else {
-                    p.jumpCount++;
-                }
-                debugLog(`[SERVER JUMP APPLY] player=${p.id} newVelY=${currentVel.y} jumpCount=${p.jumpCount}`);
-            } else if (p.jumpRequested && !playerIsGrounded && p.jumpCount >= maxJumps) {
                 debugLog(
-                    `[SERVER JUMP] player=${p.id} jumpRequested=true but max jumps reached (${p.jumpCount}/${maxJumps})`
-                );
-            } else if (p.jumpRequested && !playerIsGrounded) {
-                debugLog(`[SERVER JUMP] player=${p.id} jumpRequested=true but NOT grounded, skipping`);
-            } else if (p.jumpRequested && p.lastJumpTick && serverTick - p.lastJumpTick <= 10) {
-                debugLog(
-                    `[SERVER JUMP] player=${p.id} jumpRequested=true but cooldown active (${
-                        serverTick - p.lastJumpTick
-                    } ticks since last)`
+                    `[SERVER JUMP APPLY] player=${p.id} newVelY=${jumpResult.physicsJumpVelocity} jumpCount=${p.jumpState.jumpCount} phase=${p.jumpState.phase}`
                 );
             }
 
-            // Reset jump count when grounded
-            if (playerIsGrounded && p.jumpPhase === "none") {
-                p.jumpCount = 0;
-            }
+            // Re-read velocity AFTER jump so we preserve the jump Y-velocity
+            // This fixes the bug where movement code overwrote jump velocity with stale currentVel.y
+            const velAfterJump = p.body.linvel();
 
-            // Track jump phase for remote animation sync
-            const JUMP_LAUNCH_TICKS = 2;
-            const JUMP_LAND_TICKS = 2;
-
-            if (p.jumpPhase === "launch") {
-                if (serverTick - p.jumpPhaseTick >= JUMP_LAUNCH_TICKS) {
-                    if (!playerIsGrounded) {
-                        p.jumpPhase = "air";
-                        p.jumpPhaseTick = serverTick;
-                        p.anim = {...p.anim, jp: "air"};
-                    }
-                }
-            } else if (p.jumpPhase === "air" && playerIsGrounded) {
-                p.jumpPhase = "land";
-                p.jumpPhaseTick = serverTick;
-                p.anim = {...p.anim, jp: "land"};
-            } else if (p.jumpPhase === "land") {
-                if (serverTick - p.jumpPhaseTick >= JUMP_LAND_TICKS) {
-                    p.jumpPhase = "none";
-                    p.anim = {...p.anim, jp: "none"};
-                }
-            }
-
-            // Bot jump phase tracking (mirrors human logic but based on physics state)
-            // Bots don't send jump requests; their jump is triggered by server input
-            // Track based on grounded state and vertical velocity
-            if (p.isBot) {
-                const vel = p.body.linvel();
-                const botIsGrounded = playerIsGrounded; // Already computed above
-
-                // Reset jump count when grounded
-                if (botIsGrounded && p.jumpPhase === "none") {
-                    p.jumpCount = 0;
-                }
-
-                // Detect jump launch: was grounded, now moving up
-                if (p.jumpPhase === "none" && !botIsGrounded && vel.y > 0.1) {
-                    p.jumpPhase = "launch";
-                    p.jumpPhaseTick = serverTick;
-                    p.jumpCount = 1;
-                }
-
-                // Track jump phase transitions (same as human)
-                if (p.jumpPhase === "launch") {
-                    if (serverTick - p.jumpPhaseTick >= JUMP_LAUNCH_TICKS) {
-                        if (!botIsGrounded) {
-                            p.jumpPhase = "air";
-                            p.jumpPhaseTick = serverTick;
-                        }
-                    }
-                } else if (p.jumpPhase === "air" && botIsGrounded) {
-                    p.jumpPhase = "land";
-                    p.jumpPhaseTick = serverTick;
-                } else if (p.jumpPhase === "land") {
-                    if (serverTick - p.jumpPhaseTick >= JUMP_LAND_TICKS) {
-                        p.jumpPhase = "none";
-                    }
-                }
-            }
+            // Update anim state from jump state machine
+            p.anim = {...p.anim, jp: p.jumpState.phase};
 
             // Dash
             const dashPressed = dash && !p.prevDashInput;
@@ -767,8 +699,7 @@ function simulate() {
                 // Match computeVelocity sign convention: vx = -sin(rot), vz = -cos(rot) for forward
                 const dashVx = -Math.sin(rot) * dashSpeed;
                 const dashVz = -Math.cos(rot) * dashSpeed;
-                const currentVel2 = p.body.linvel();
-                p.body.setLinvel({x: dashVx, y: currentVel2.y, z: dashVz}, true);
+                p.body.setLinvel({x: dashVx, y: velAfterJump.y, z: dashVz}, true);
                 p.lastDashTick = serverTick;
                 p.dashPhase = "dash";
                 p.dashPhaseTick = serverTick;
@@ -792,7 +723,7 @@ function simulate() {
 
                 // If not knocked back, apply slide velocity
                 if (!isKnockedBack) {
-                    p.body.setLinvel({x: slideVx, y: currentVel.y, z: slideVz}, true);
+                    p.body.setLinvel({x: slideVx, y: velAfterJump.y, z: slideVz}, true);
                 }
             } else if (!slide) {
                 if (p.anim?.sl) {
@@ -805,11 +736,11 @@ function simulate() {
                 // Calculate target velocity via shared BaseGame
                 const speed = getSpeed(walk) * getSpeedMultiplier(p.powerUp);
                 let {vx, vz} = computeVelocity({w, a, s, d}, rotation, speed);
-                p.body.setLinvel({x: vx, y: currentVel.y, z: vz}, true);
+                p.body.setLinvel({x: vx, y: velAfterJump.y, z: vz}, true);
             } else {
                 // Under knockback - preserve knockback velocity, only allow Y (gravity/jump) to change
                 const kbVel = p.knockbackVel || {x: 0, z: 0};
-                p.body.setLinvel({x: kbVel.x, y: currentVel.y, z: kbVel.z}, true);
+                p.body.setLinvel({x: kbVel.x, y: velAfterJump.y, z: kbVel.z}, true);
             }
         }
     }
@@ -958,8 +889,9 @@ function simulate() {
                 mv: isMoving,
                 spr: isSprinting,
                 dir: moveDir,
-                jp: p.jumpPhase || "none",
+                jp: p.jumpState?.phase || "none",
                 sl: !!p.sliding,
+                jumpCount: p.jumpState?.jumpCount ?? 0, // Sync jump count for bot brain
             };
         }
     }

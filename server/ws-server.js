@@ -20,13 +20,25 @@ import {createBotMind, decideBotAction} from "./botBrain.js";
 import {startSpawnLoop, handleCollection, getActivePowerUps, isWithinCollectionDistance} from "./powerUpManager.js";
 import {resolvePowerUpExpiresAt} from "./powerUpEffects.js";
 import {BOT_AI_RATE_HZ, BOT_DECISION_TICK_INTERVAL, BOT_RECONCILIATION_HISTORY} from "./config/botConfig.js";
+import fs from "fs";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
+// Load animation config from JSON (shared with client and physics worker)
+const animConfigPath = path.join(__dirname, "..", "public", "skins", "animations.json");
+let animConfig = null;
+try {
+    const animConfigData = fs.readFileSync(animConfigPath, "utf-8");
+    animConfig = JSON.parse(animConfigData).Melee;
+    debugLog(`[WS SERVER] Loaded animConfig from ${animConfigPath}`);
+} catch (err) {
+    debugLog(`[WS SERVER] Failed to load animConfig: ${err.message}`);
+}
+
 // --- PHYSICS WORKER (30Hz) ---
 const worker = new Worker(path.join(__dirname, "physics-worker.mjs"), {
-    workerData: {PLAYER_BASELINE},
+    workerData: {PLAYER_BASELINE, animConfig},
 });
 
 // --- WEBSOCKET SERVER ---
@@ -301,6 +313,16 @@ worker.on("message", (msg) => {
                     const bot = bots.get(p.id);
                     if (bot) {
                         bot.pos = pos;
+                        // Update physics state for jump decision making
+                        bot.grounded = p.groundY >= 0 && Math.abs(pos.y - (p.groundY + 2.5)) < 0.5;
+                        bot.velocity = {x: p.vel?.[0] ?? 0, y: p.vel?.[1] ?? 0, z: p.vel?.[2] ?? 0};
+                        // Sync jump phase from physics worker (authoritative)
+                        if (p.anim?.jp) {
+                            bot.mind.jumpPhase = p.anim.jp;
+                        }
+                        if (typeof p.anim?.jumpCount === "number") {
+                            bot.mind.jumpCount = p.anim.jumpCount;
+                        }
                         if (!bot.positionInitialized) {
                             bot.positionInitialized = true;
                             botsPositionInitialized++;
@@ -444,7 +466,7 @@ wss.on("connection", (ws) => {
     debugLog(`[WS SERVER] Client connected: ${playerId}`);
 
     // Send welcome message with playerId and initial bot positions so client can render bots immediately
-    const initialBots = [...bots.values()].map(bot => ({
+    const initialBots = [...bots.values()].map((bot) => ({
         id: bot.id,
         name: bot.name,
         skin: bot.skin,
@@ -941,6 +963,8 @@ setInterval(() => {
             // Physics state from worker (for jump phase tracking)
             grounded,
             velocity,
+            // Animation config for jump timing (shared with physics worker)
+            animConfig,
         });
 
         const targetPos = decision.targetPos || nearestPlayer || null;
@@ -995,7 +1019,7 @@ setInterval(() => {
             input: steering.input,
             rot: steering.rot,
             facingRot: steering.facingRot,
-            tick: currentServerTick,
+            tick: currentServerTick + 1, // Match the tick sent to physics worker
         });
         // Limit history size
         if (botSentInputs.get(botId).size > BOT_RECONCILIATION_HISTORY) {
@@ -1009,7 +1033,7 @@ setInterval(() => {
             input: steering.input,
             rot: steering.rot, // camRot for physics
             facingRot: steering.facingRot, // facingRot for model alignment
-            tick: currentServerTick, // Use authoritative serverTick from physics worker
+            tick: currentServerTick + 1, // Send for NEXT tick (like local player does netTick + 1)
             sequenceId, // For reconciliation
             skin: bot.skin || "egg",
         });
@@ -1025,7 +1049,7 @@ setInterval(() => {
             return `${b.name}:${b.mind.mode}${style}@${dist}`;
         })
         .join(", ");
-        debugLog("bot", "[BOT MODE] %s", summary);
+        debugLog("bot", summary);
     }
     // --- END TEMP BOT MODE DIAGNOSTIC ---
 }, 1000 / BOT_AI_RATE_HZ); // 30Hz = every 2 physics ticks at 60Hz

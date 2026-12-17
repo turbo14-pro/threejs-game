@@ -113,29 +113,6 @@ export function useNetworking() {
                     playerIdRef.current = data.playerId;
                     setNetworkId(data.playerId);
                     debugLog("multiplayer", "   > Assigned playerId:", data.playerId);
-                    
-                    // Handle initial bot positions from welcome message
-                    if (data.bots && Array.isArray(data.bots)) {
-                        const remotePlayers = {};
-                        for (const bot of data.bots) {
-                            remotePlayers[bot.id] = {
-                                id: bot.id,
-                                pos: bot.pos,
-                                rot: 0,
-                                skin: bot.skin,
-                                anim: {mv: false, dir: "for", jp: "none", spr: false, sl: false},
-                                tick: 0,
-                                groundY: -1,
-                                sliding: false,
-                                powerUp: null,
-                                name: bot.name,
-                                full: true,
-                            };
-                        }
-                        // Use the store's updateRemotePlayers to add initial bots
-                        useGameStore.getState().updateRemotePlayers(Object.values(remotePlayers));
-                        debugLog("multiplayer", "   > Initial bots from welcome:", data.bots.length);
-                    }
                     break;
                 }
 

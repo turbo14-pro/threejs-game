@@ -24,9 +24,18 @@ import {GlassSurface as BaseGlassSurface} from "@imsvidskiy/glass-surface-react"
  * - refraction?: boolean (optional)
  * - renderer?: 'auto' | 'webgl' | 'svg' (optional)
  * - children?: React.ReactNode (optional)
- * - maxTiltAngle?: number (optional, default 20) - maximum tilt in degrees
+ * - maxTiltAngleX?: number (optional, default 35) - max tilt for X axis when NOT hovering
+ * - maxTiltAngleY?: number (optional, default 35) - max tilt for Y axis when NOT hovering
+ * - maxTiltAngleHoverX?: number (optional, default 8) - max tilt for X axis when hovering
+ * - maxTiltAngleHoverY?: number (optional, default 8) - max tilt for Y axis when hovering
  * - lerpFactor?: number (optional, default 0.05) - smoothing factor for tilt animation
+ * - lerpFactorHover?: number (optional, default 0.08) - smoothing factor when hovering
+ * - floatSpeed?: number (optional, default 0.15) - speed of floating animation (degrees per second)
+ * - floatAmplitude?: number (optional, default 3) - amplitude of floating animation in degrees
  * - dynamicDisplaceSrc?: string (optional) - URL for dynamic displacement backdrop
+ * - sheen?: boolean (optional, default true) - enable sheen/reflection overlay
+ * - sheenColor?: string (optional, default 'rgba(255,255,255,0.15)') - color of the sheen gradient
+ * - sheenAngle?: number (optional, default 120) - angle of the sheen gradient in degrees
  */
 export default function GlassSurface({
     width,
@@ -50,8 +59,17 @@ export default function GlassSurface({
     dynamicDisplaceSrc,
     style,
     className,
-    maxTiltAngle = 20,
+    maxTiltAngleX = 35,
+    maxTiltAngleY = 35,
+    maxTiltAngleHoverX = 3,
+    maxTiltAngleHoverY = 3,
     lerpFactor = 0.05,
+    lerpFactorHover = 0.08,
+    floatSpeed = 0.15,
+    floatAmplitude = 3,
+    sheen = true,
+    sheenColor = "rgba(255,255,255,0.15)",
+    sheenAngle = 120,
 }) {
     // Memoize backdrop to prevent re-creation on every render
     const finalBackdrop = useMemo(() => {
@@ -84,50 +102,134 @@ export default function GlassSurface({
         const card = surfaceRef.current?.querySelector(".glass-surface");
         if (!card) return;
 
+        // Detect touch device
+        const isTouchDevice = "ontouchstart" in window || navigator.maxTouchPoints > 0;
+
+        // State for tracking hover and mouse position
+        let isHovering = false;
+        let mouseInWindow = false;
+        let mouseX = 0;
+        let mouseY = 0;
+        let lastTime = performance.now();
+
+        // Resolve max tilt angles with per-axis overrides
+        const getMaxTiltX = (hovering) => (hovering ? maxTiltAngleHoverX : maxTiltAngleX);
+        const getMaxTiltY = (hovering) => (hovering ? maxTiltAngleHoverY : maxTiltAngleY);
+
+        // Resolve lerp factor
+        const getLerpFactor = (hovering) => (hovering ? lerpFactorHover : lerpFactor);
+
+        const handleMouseEnter = () => {
+            isHovering = true;
+        };
+
         const handleMouseMove = (event) => {
             const rect = card.getBoundingClientRect();
             const centerX = (rect.left + rect.right) / 2;
             const centerY = (rect.top + rect.bottom) / 2;
-            const posX = event.clientX - centerX;
-            const posY = event.clientY - centerY;
-            // Normalize against the window (not the card) so the tilt tracks the mouse
-            // anywhere inside .menu, which fills the whole window.
-            const x = remap(posX, window.innerWidth / 2, maxTiltAngle);
-            const y = remap(posY, window.innerHeight / 2, maxTiltAngle);
+            mouseX = event.clientX - centerX;
+            mouseY = event.clientY - centerY;
+            mouseInWindow = true;
+
+            // Normalize against the card's bounding rect for more natural parallax
+            // Use hover max angles when hovering, non-hover max angles when in window but not hovering
+            const maxX = getMaxTiltX(isHovering);
+            const maxY = getMaxTiltY(isHovering);
+            const x = remap(mouseX, rect.width / 2, maxX);
+            const y = remap(mouseY, rect.height / 2, maxY);
             card.dataset.rotateX = x;
             card.dataset.rotateY = -y;
         };
 
         const handleMouseLeave = () => {
-            card.dataset.rotateX = 0;
-            card.dataset.rotateY = 0;
+            isHovering = false;
         };
 
+        const handleWindowMouseLeave = () => {
+            mouseInWindow = false;
+            isHovering = false;
+        };
+
+        // Add event listeners for hover detection
+        // Listen on window for mousemove to track mouse anywhere in the viewport
         window.addEventListener("mousemove", handleMouseMove);
-        document.documentElement.addEventListener("mouseleave", handleMouseLeave);
+        card.addEventListener("mouseenter", handleMouseEnter);
+        card.addEventListener("mouseleave", handleMouseLeave);
+        // Also listen on window for mouseleave when cursor leaves the window entirely
+        window.addEventListener("mouseleave", handleWindowMouseLeave);
 
         let rafId;
-        const update = () => {
+        const update = (currentTime) => {
+            lastTime = currentTime;
+
             let currentX = parseFloat(card.style.getPropertyValue("--rotateY"));
             let currentY = parseFloat(card.style.getPropertyValue("--rotateX"));
             if (isNaN(currentX)) currentX = 0;
             if (isNaN(currentY)) currentY = 0;
-            const targetX = parseFloat(card.dataset.rotateX) || 0;
-            const targetY = parseFloat(card.dataset.rotateY) || 0;
-            const x = lerp(currentX, targetX, lerpFactor);
-            const y = lerp(currentY, targetY, lerpFactor);
+
+            let targetX, targetY;
+            const currentLerpFactor = getLerpFactor(isHovering);
+
+            if (mouseInWindow && !isTouchDevice) {
+                // Mouse is in window (hovering or not) - use mouse position with appropriate max angles
+                targetX = parseFloat(card.dataset.rotateX) || 0;
+                targetY = parseFloat(card.dataset.rotateY) || 0;
+            } else {
+                // Mouse outside window or touch device - floating animation
+                const maxX = getMaxTiltX(false);
+                const maxY = getMaxTiltY(false);
+
+                // Slow floating animation using sine waves with different frequencies for X and Y
+                const time = currentTime / 1000; // Convert to seconds
+                const floatX = Math.sin(time * floatSpeed * 0.7) * floatAmplitude;
+                const floatY = Math.cos(time * floatSpeed * 1.1) * floatAmplitude * 0.7;
+
+                // Clamp floating to non-hover max angles
+                targetX = Math.max(-maxX, Math.min(maxX, floatX));
+                targetY = Math.max(-maxY, Math.min(maxY, floatY));
+            }
+
+            const x = lerp(currentX, targetX, currentLerpFactor);
+            const y = lerp(currentY, targetY, currentLerpFactor);
             card.style.setProperty("--rotateY", x + "deg");
             card.style.setProperty("--rotateX", y + "deg");
+            card.style.setProperty("--posY", x * 10 + "px");
+            card.style.setProperty("--posX", y * 10 + "px");
+
             rafId = requestAnimationFrame(update);
         };
         rafId = requestAnimationFrame(update);
 
         return () => {
             window.removeEventListener("mousemove", handleMouseMove);
-            document.documentElement.removeEventListener("mouseleave", handleMouseLeave);
+            card.removeEventListener("mouseenter", handleMouseEnter);
+            card.removeEventListener("mouseleave", handleMouseLeave);
+            window.removeEventListener("mouseleave", handleWindowMouseLeave);
             cancelAnimationFrame(rafId);
         };
-    }, [maxTiltAngle, lerpFactor, remap, lerp]);
+    }, [
+        maxTiltAngleX,
+        maxTiltAngleY,
+        maxTiltAngleHoverX,
+        maxTiltAngleHoverY,
+        lerpFactor,
+        lerpFactorHover,
+        floatSpeed,
+        floatAmplitude,
+        remap,
+        lerp,
+    ]);
+
+    const sheenElement = sheen ? (
+        <div
+            className="glass-surface__sheen"
+            style={{
+                "--sheen-color": sheenColor,
+                "--sheen-angle": `${sheenAngle}deg`,
+            }}
+            aria-hidden="true"
+        />
+    ) : null;
 
     return (
         <div ref={surfaceRef} style={{display: "contents"}}>
@@ -150,7 +252,8 @@ export default function GlassSurface({
                 refraction={refraction}
                 renderer={renderer}
                 style={style}
-                className={className}>
+                className={className}
+                sheen={sheenElement}>
                 {children}
             </BaseGlassSurface>
         </div>

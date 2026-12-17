@@ -53,6 +53,71 @@
     border-radius: var(--glass-radius);
 }
 
+/* Sheen wrapper - direct child of .glass-surface, fills the entire glass surface including padding area */
+.glass-surface__sheen-wrapper {
+    position: absolute;
+    inset: 0;
+    z-index: 3; /* Behind content (z-index: 4), above canvas/svg (z-index: 2) */
+    pointer-events: none; /* Doesn't interfere with button hover/click */
+    border-radius: var(--glass-radius);
+    overflow: hidden; /* Clips the sheen to the glass shape */
+}
+
+/* Sheen overlay - reflection gradient that moves with tilt
+   Positioned inside the wrapper which fills the entire glass surface */
+.glass-surface__sheen {
+    position: absolute;
+    inset: 0;
+    /* The sheen gradient rotates opposite to the surface tilt to simulate a fixed light source reflection */
+    background: linear-gradient(
+        var(--sheen-angle, 120deg),
+        transparent 0%,
+        transparent 40%,
+        var(--sheen-color, rgba(255, 255, 255, 1)) 50%,
+        transparent 60%,
+        transparent 100%
+    );
+    background-size: 100% 100%;
+    opacity: 1;
+    /* 
+       Transform order (right-to-left in CSS):
+       1. translateX/translateY - inverse translation in glass surface coordinate space
+       2. rotateY/rotateX - counter-rotation to keep reflection stationary
+       This makes the shimmer move opposite to the glass tilt in world space.
+       Max tilt ~35deg, map to ~30% translation: factor = 30/35 ≈ 0.857
+       Note: rotateX tilts forward/back (affects Y), rotateY tilts left/right (affects X) */
+    transform: 
+        rotateX(calc(var(--rotateX, 0deg))) 
+        rotateY(calc(var(--rotateY, 0deg))) 
+        translateX(calc(var(--rotateY, 0deg) * -0.857%)) 
+        translateY(calc(var(--rotateX, 0deg) * -0.857%));
+    transform-origin: center center;
+    will-change: transform, opacity;
+    transition: opacity 0.3s ease;
+}
+
+/* Shimmer layer - gradient rotation only (translation handled by parent) */
+.glass-surface__sheen::after {
+    content: "";
+    position: absolute;
+    inset: -50%;
+    background: linear-gradient(
+            var(--sheen-angle, 120deg),
+            transparent 0%,
+            transparent 38%,
+            rgb(255 255 255 / 0.35) 50%,
+            transparent 72%,
+            transparent 100%
+        )
+        no-repeat;
+
+    background-size: 200% 200%;
+    opacity: 0.4;
+    /* Only rotate the gradient pattern - translation is on parent in correct coordinate space */
+    transform: rotate(var(--sheen-angle, 120deg));
+    will-change: transform;
+}
+
 .glass-surface__content {
     position: relative;
 
