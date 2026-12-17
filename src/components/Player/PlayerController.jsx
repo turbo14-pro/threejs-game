@@ -2014,9 +2014,9 @@ export default function PlayerController({sendUpdate, rigidBodyRef: sharedBodyRe
                     ) : (
                         <PlayerModel
                             isMoving={jumpPhase === "none" ? isMoving : true}
-                            moveDir={jumpPhase === "none" ? moveDir : jumpResultRef.current.jumpLock.dir}
+                            moveDir={jumpPhase === "none" ? moveDir : (jumpResultRef.current.jumpLock?.dir ?? "for")}
                             jumpPhase={jumpPhase}
-                            isSprinting={jumpPhase === "none" ? !isWalking : jumpResultRef.current.jumpLock.sprint}
+                            isSprinting={jumpPhase === "none" ? !isWalking : (jumpResultRef.current.jumpLock?.sprint ?? false)}
                             isSliding={isSliding}
                             hSpeed={hSpeedRef.current}
                             onFootstep={playFootstep}
