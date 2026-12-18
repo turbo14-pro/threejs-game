@@ -24,16 +24,24 @@
     perspective: 50rem; /* gives the card's rotateX/rotateY 3D depth */
     will-change: transform perspective; /* hint to browser that these will change, so it can optimise */
     transform-style: preserve-3d;
+    /* Create a stacking context for proper layering */
+    isolation: isolate;
 }
 .glass-surface > canvas,
 .glass-surface > svg {
-    /* Absolute positioning for layering, preserve-3d for 3D transform inheritance */
+    /* Absolute positioning for layering - apply HALF rotation to match content parallax layer.
+       The content uses half rotation (rotateX/2, rotateY/2) for parallax depth.
+       The WebGL/SVG refraction must use the SAME half-rotation to align with content. */
     position: absolute;
     inset: 0;
     width: 100%;
     height: 100%;
     z-index: 2;
-    transform-style: preserve-3d;
+    /* Apply half-rotation to match content's parallax layer */
+    transform: rotate3d(calc(var(--rotateX, 0deg) / 2), calc(var(--rotateY, 0deg) / 2), 0, 0deg);
+    transform-origin: center center;
+    will-change: transform;
+    /* No transform-style: preserve-3d - flat layer with half-rotation */
 }
 /* Ensure the content area fills the glass-surface and enables proper flex layout */
 .glass-surface > .glass-surface__content {
@@ -43,7 +51,7 @@
 }
 .glass-surface::before {
     content: "";
-    /* Absolute positioning for layering, preserve-3d for 3D transform inheritance */
+    /* Absolute positioning for layering - flat 2D layer */
     position: absolute;
     inset: 0;
     width: 100%;
@@ -53,14 +61,14 @@
     background-position: center;
     opacity: 1;
     box-shadow: 0px 6px 3px -3px inset #88ffff33, 0px -6px 3px -3px inset #88ffff66;
-    transform: translate3d(0, 0, -2rem);
+    transform: translate3d(0, 0, 1rem);
     border-radius: var(--glass-radius);
-    transform-style: preserve-3d;
+    /* No transform-style: preserve-3d - flat 2D layer */
 }
 
 /* Sheen wrapper - direct child of .glass-surface, fills the entire glass surface including padding area */
 .glass-surface__sheen-wrapper {
-    /* Absolute positioning for layering, preserve-3d for 3D transform inheritance */
+    /* Absolute positioning for layering - flat 2D layer */
     position: absolute;
     inset: 0;
     width: 100%;
@@ -69,7 +77,7 @@
     pointer-events: none; /* Doesn't interfere with button hover/click */
     border-radius: var(--glass-radius);
     overflow: hidden; /* Clips the sheen to the glass shape */
-    transform-style: preserve-3d;
+    /* No transform-style: preserve-3d - flat 2D layer */
 }
 
 /* 
@@ -79,7 +87,7 @@
    --rx: rotation X for gradient angle shift
 */
 .glass-surface__foil {
-    /* Absolute positioning for layering, preserve-3d for 3D transform inheritance */
+    /* Absolute positioning for layering - flat 2D layer */
     position: absolute;
     inset: 0;
     width: 100%;
@@ -98,12 +106,12 @@
     mix-blend-mode: screen;
     pointer-events: none;
     opacity: 0.9;
-    transform-style: preserve-3d;
+    /* No transform-style: preserve-3d - flat 2D layer */
 }
 
 /* FOIL LINES - Fine iridescent lines that rotate with tilt */
 .glass-surface__foil-lines {
-    /* Absolute positioning for layering, preserve-3d for 3D transform inheritance */
+    /* Absolute positioning for layering - flat 2D layer */
     position: absolute;
     inset: 0;
     width: 100%;
@@ -116,14 +124,14 @@
         rgba(255, 255, 255, 0.5) 0 1px,
         transparent 1px 5px
     );
-    transform-style: preserve-3d;
+    /* No transform-style: preserve-3d - flat 2D layer */
 }
 
 /* GLARE LAYER - Moving spotlight that follows the tilt
    Radial gradient positioned at the "light source" position
 */
 .glass-surface__glare {
-    /* Absolute positioning for layering, preserve-3d for 3D transform inheritance */
+    /* Absolute positioning for layering - flat 2D layer */
     position: absolute;
     inset: 0;
     width: 100%;
@@ -136,12 +144,12 @@
     );
     mix-blend-mode: screen;
     opacity: 0.8;
-    transform-style: preserve-3d;
+    /* No transform-style: preserve-3d - flat 2D layer */
 }
 
 /* SHEEN OVERLAY - Primary reflection gradient (stationary relative to light) */
 .glass-surface__sheen {
-    /* Absolute positioning for layering, preserve-3d for 3D transform inheritance */
+    /* Absolute positioning for layering - flat 2D layer with counter-rotation */
     position: absolute;
     inset: 0;
     width: 100%;
@@ -160,7 +168,7 @@
     transform-origin: center center;
     will-change: transform, opacity;
     transition: opacity 0.3s ease;
-    transform-style: preserve-3d;
+    /* No transform-style: preserve-3d - flat 2D layer with counter-rotation */
 }
 
 .glass-surface__content {
@@ -188,7 +196,7 @@
     padding: 1rem;
     box-sizing: border-box;
     z-index: 8;
-    transform-style: preserve-3d;
+    /* No transform-style: preserve-3d - this is a parallax layer with its own transform */
 }
 
 /* Small screens */

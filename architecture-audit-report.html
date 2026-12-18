@@ -1,0 +1,863 @@
+<!DOCTYPE html>
+<html lang="en">
+    <head>
+        <meta charset="UTF-8" />
+        <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+        <title>Architecture Audit Report - Three.js Multiplayer Game</title>
+        <script src="https://cdn.tailwindcss.com"></script>
+        <script src="https://cdn.jsdelivr.net/npm/mermaid@10/dist/mermaid.min.js"></script>
+        <style>
+            .mermaid {
+                background: #f8fafc;
+                padding: 1rem;
+                border-radius: 0.5rem;
+            }
+            .card {
+                transition: transform 0.2s, box-shadow 0.2s;
+            }
+            .card:hover {
+                transform: translateY(-2px);
+                box-shadow: 0 10px 25px -5px rgba(0, 0, 0, 0.1);
+            }
+            .badge-strong {
+                background: #dc2626;
+                color: white;
+            }
+            .badge-worth {
+                background: #ea580c;
+                color: white;
+            }
+            .badge-speculative {
+                background: #6b7280;
+                color: white;
+            }
+            .diagram-container {
+                overflow-x: auto;
+            }
+        </style>
+    </head>
+    <body class="bg-gray-50 min-h-screen">
+        <div class="max-w-7xl mx-auto px-4 py-8">
+            <!-- Header -->
+            <header class="mb-8">
+                <h1 class="text-3xl font-bold text-gray-900">Architecture Audit Report</h1>
+                <p class="text-gray-600 mt-2">Three.js Multiplayer Game — Deepening Opportunities</p>
+                <p class="text-sm text-gray-500 mt-1">
+                    Generated: 2026-12-18 | Based on <code>improve-codebase-architecture</code> skill +
+                    <code>architecture.md</code> rules
+                </p>
+            </header>
+
+            <!-- Summary Stats -->
+            <div class="grid grid-cols-1 md:grid-cols-4 gap-4 mb-8">
+                <div class="bg-white rounded-lg shadow p-4">
+                    <h3 class="text-sm font-medium text-gray-500">Monolithic Files (>500 lines)</h3>
+                    <p class="text-3xl font-bold text-red-600">4</p>
+                </div>
+                <div class="bg-white rounded-lg shadow p-4">
+                    <h3 class="text-sm font-medium text-gray-500">Shallow Modules Identified</h3>
+                    <p class="text-3xl font-bold text-orange-600">6</p>
+                </div>
+                <div class="bg-white rounded-lg shadow p-4">
+                    <h3 class="text-sm font-medium text-gray-500">Missing Seams/Adapters</h3>
+                    <p class="text-3xl font-bold text-yellow-600">5</p>
+                </div>
+                <div class="bg-white rounded-lg shadow p-4">
+                    <h3 class="text-sm font-medium text-gray-500">Testability Gaps</h3>
+                    <p class="text-3xl font-bold text-blue-600">3</p>
+                </div>
+            </div>
+
+            <!-- Candidate Cards -->
+            <section class="space-y-6">
+                <!-- Candidate 1: PlayerController Decomposition -->
+                <article class="card bg-white rounded-lg shadow p-6">
+                    <div class="flex items-start justify-between mb-4">
+                        <div>
+                            <h2 class="text-xl font-semibold text-gray-900">1. Decompose PlayerController.jsx</h2>
+                            <p class="text-gray-600 mt-1">
+                                ~1800 lines handling movement, camera, networking, collision, animation sync
+                            </p>
+                        </div>
+                        <span class="badge-strong px-2 py-1 rounded text-xs font-medium">Strong</span>
+                    </div>
+
+                    <div class="grid grid-cols-1 lg:grid-cols-3 gap-4 mb-4">
+                        <div class="bg-gray-50 rounded p-4">
+                            <h4 class="font-medium text-gray-700 mb-2">Files Involved</h4>
+                            <ul class="text-sm text-gray-600 space-y-1">
+                                <li>src/components/Player/PlayerController.jsx (1800+ lines)</li>
+                                <li>src/shared/useSlideController.js</li>
+                                <li>src/shared/useDashController.js</li>
+                                <li>src/shared/useJumpController.js</li>
+                                <li>src/shared/jumpStateMachine.js</li>
+                                <li>src/shared/CharacterControl.js</li>
+                            </ul>
+                        </div>
+                        <div class="bg-gray-50 rounded p-4">
+                            <h4 class="font-medium text-gray-700 mb-2">Problem (Shallowness)</h4>
+                            <ul class="text-sm text-gray-600 space-y-1">
+                                <li>
+                                    Single component owns <strong>6 distinct concerns</strong>: input aggregation,
+                                    movement physics, camera, networking, collision handling, animation sync
+                                </li>
+                                <li>Interface (props + store subscriptions) nearly as complex as implementation</li>
+                                <li>
+                                    Deletion test: removing PlayerController would
+                                    <strong>concentrate</strong> complexity — it's a "god component"
+                                </li>
+                                <li>Hard to test: requires full Three.js + Rapier + Zustand + WebSocket mock setup</li>
+                                <li>
+                                    AI navigation friction: finding "where slide logic lives" requires searching 1800
+                                    lines
+                                </li>
+                            </ul>
+                        </div>
+                        <div class="bg-gray-50 rounded p-4">
+                            <h4 class="font-medium text-gray-700 mb-2">Solution (Deepening)</h4>
+                            <ul class="text-sm text-gray-600 space-y-1">
+                                <li>
+                                    Extract <strong>CameraController</strong> module (pure functions for camera math,
+                                    rubber-banding, raycast)
+                                </li>
+                                <li>
+                                    Extract <strong>NetworkBroadcaster</strong> adapter (input buffering, sequence
+                                    tracking, reconciliation)
+                                </li>
+                                <li>
+                                    Extract <strong>CollisionHandler</strong> module (impact resolution, knockback,
+                                    TinCan interaction)
+                                </li>
+                                <li>
+                                    Keep PlayerController as thin <strong>orchestrator</strong> calling:
+                                    usePlayerMovement → useJumpController → useDashController → useSlideController →
+                                    CameraController → NetworkBroadcaster → CollisionHandler
+                                </li>
+                                <li>Each extracted module gets its own test file with pure-function tests</li>
+                            </ul>
+                        </div>
+                    </div>
+
+                    <div class="bg-green-50 border-l-4 border-green-500 p-4 mb-4">
+                        <h4 class="font-medium text-green-800 mb-2">Benefits (Locality & Leverage)</h4>
+                        <ul class="text-sm text-green-700 space-y-1">
+                            <li>
+                                <strong>Locality</strong>: Camera math, network protocol, collision physics each live in
+                                one file
+                            </li>
+                            <li>
+                                <strong>Leverage</strong>: CameraController reusable for spectator mode;
+                                NetworkBroadcaster testable without Three.js; CollisionHandler usable by bots
+                            </li>
+                            <li>
+                                <strong>Tests</strong>: 1800-line integration test → 6 focused unit test suites (camera,
+                                network, collision, movement, animation, integration)
+                            </li>
+                            <li>
+                                <strong>AI Navigation</strong>: "Where is slide sound fade?" →
+                                <code>useSlideController.js:85</code> (not line 1450 of PlayerController)
+                            </li>
+                        </ul>
+                    </div>
+
+                    <div class="diagram-container">
+                        <h4 class="font-medium text-gray-700 mb-2">Before / After</h4>
+                        <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+                            <div class="bg-red-50 rounded p-4">
+                                <h5 class="font-medium text-red-800 mb-2 text-center">BEFORE (Shallow)</h5>
+                                <pre class="mermaid">
+graph TD
+    PC[PlayerController.jsx<br/>1800 lines]
+    PC --> Input[Input Aggregation]
+    PC --> Move[Movement Physics]
+    PC --> Cam[Camera Logic]
+    PC --> Net[Networking]
+    PC --> Coll[Collision Handler]
+    PC --> Anim[Animation Sync]
+    PC --> Store[Zustand Store]
+    PC --> Rapier[Rapier Physics]
+    PC --> Three[Three.js]
+    style PC fill:#fecaca,stroke:#dc2626
+</pre>
+                            </div>
+                            <div class="bg-green-50 rounded p-4">
+                                <h5 class="font-medium text-green-800 mb-2 text-center">AFTER (Deepened)</h5>
+                                <pre class="mermaid">
+graph TD
+    PC[PlayerController.jsx<br/>~200 lines<br/>Orchestrator]
+    PC --> PM[usePlayerMovement]
+    PC --> JC[useJumpController]
+    PC --> DC[useDashController]
+    PC --> SC[useSlideController]
+    PC --> CC[CameraController]
+    PC --> NB[NetworkBroadcaster]
+    PC --> CH[CollisionHandler]
+    PM --> SM[Shared State Machines]
+    JC --> SM
+    DC --> SM
+    SC --> SM
+    CC --> Math[Pure Camera Math]
+    NB --> Proto[Network Protocol]
+    CH --> Physics[Impact Resolution]
+    style PC fill:#bbf7d0,stroke:#16a34a
+</pre>
+                            </div>
+                        </div>
+                    </div>
+                </article>
+
+                <!-- Candidate 2: Server Monolith Decomposition -->
+                <article class="card bg-white rounded-lg shadow p-6">
+                    <div class="flex items-start justify-between mb-4">
+                        <div>
+                            <h2 class="text-xl font-semibold text-gray-900">2. Decompose ws-server.js</h2>
+                            <p class="text-gray-600 mt-1">
+                                ~1200 lines: WebSocket handling, bot AI loop, power-up management, match phase, snapshot
+                                optimization
+                            </p>
+                        </div>
+                        <span class="badge-strong px-2 py-1 rounded text-xs font-medium">Strong</span>
+                    </div>
+
+                    <div class="grid grid-cols-1 lg:grid-cols-3 gap-4 mb-4">
+                        <div class="bg-gray-50 rounded p-4">
+                            <h4 class="font-medium text-gray-700 mb-2">Files Involved</h4>
+                            <ul class="text-sm text-gray-600 space-y-1">
+                                <li>server/ws-server.js (1200+ lines)</li>
+                                <li>server/botBrain.js</li>
+                                <li>server/botSteering.js</li>
+                                <li>server/powerUpManager.js</li>
+                                <li>server/powerUpEffects.js</li>
+                                <li>server/config/botConfig.js</li>
+                            </ul>
+                        </div>
+                        <div class="bg-gray-50 rounded p-4">
+                            <h4 class="font-medium text-gray-700 mb-2">Problem (Shallowness)</h4>
+                            <ul class="text-sm text-gray-600 space-y-1">
+                                <li>
+                                    Single file owns <strong>5 distinct concerns</strong>: WebSocket lifecycle, bot AI
+                                    scheduler, power-up spawn/collection, match phase/timer, snapshot delta compression
+                                </li>
+                                <li>
+                                    Bot AI logic <strong>leaks across seams</strong>: botBrain decides, botSteering
+                                    computes heading, ws-server schedules at 30Hz, physics-worker applies
+                                </li>
+                                <li>
+                                    Power-up logic split: spawn in powerUpManager, collection in ws-server, effects in
+                                    powerUpEffects, worker applies
+                                </li>
+                                <li>
+                                    Deletion test: removing ws-server would <strong>concentrate</strong> complexity —
+                                    it's the "god server"
+                                </li>
+                                <li>
+                                    Tests fail: <code>vi</code>/<code>expect</code> not defined (missing vitest globals
+                                    in server test config)
+                                </li>
+                            </ul>
+                        </div>
+                        <div class="bg-gray-50 rounded p-4">
+                            <h4 class="font-medium text-gray-700 mb-2">Solution (Deepening)</h4>
+                            <ul class="text-sm text-gray-600 space-y-1">
+                                <li>
+                                    Extract <strong>BotAIScheduler</strong> module (30Hz loop, decision → steering →
+                                    worker input)
+                                </li>
+                                <li>
+                                    Extract <strong>PowerUpAuthority</strong> module (spawn, collection validation,
+                                    expiry, worker sync)
+                                </li>
+                                <li>
+                                    Extract <strong>MatchPhaseController</strong> module (phase transitions, timer,
+                                    tinCan respawn)
+                                </li>
+                                <li>
+                                    Extract <strong>SnapshotOptimizer</strong> module (delta compression, quantization,
+                                    heartbeat deltas)
+                                </li>
+                                <li>
+                                    Extract <strong>WebSocketHub</strong> adapter (connection lifecycle, message
+                                    routing, broadcast)
+                                </li>
+                                <li>
+                                    ws-server.js becomes thin <strong>composition root</strong> wiring adapters together
+                                </li>
+                            </ul>
+                        </div>
+                    </div>
+
+                    <div class="bg-green-50 border-l-4 border-green-500 p-4 mb-4">
+                        <h4 class="font-medium text-green-800 mb-2">Benefits (Locality & Leverage)</h4>
+                        <ul class="text-sm text-green-700 space-y-1">
+                            <li>
+                                <strong>Locality</strong>: Bot AI scheduling, power-up authority, match phase each in
+                                one module
+                            </li>
+                            <li>
+                                <strong>Leverage</strong>: BotAIScheduler testable with fake time; PowerUpAuthority
+                                reusable for custom game modes; SnapshotOptimizer portable to other projects
+                            </li>
+                            <li>
+                                <strong>Tests</strong>: Fix vitest config → unit tests for each module; integration test
+                                for composition
+                            </li>
+                            <li>
+                                <strong>Seam Clarity</strong>: "One adapter = hypothetical seam, two = real" —
+                                BotAIScheduler + physics-worker = real seam
+                            </li>
+                        </ul>
+                    </div>
+
+                    <div class="diagram-container">
+                        <h4 class="font-medium text-gray-700 mb-2">Before / After</h4>
+                        <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+                            <div class="bg-red-50 rounded p-4">
+                                <h5 class="font-medium text-red-800 mb-2 text-center">BEFORE (Shallow)</h5>
+                                <pre class="mermaid">
+graph TD
+    WS[ws-server.js<br/>1200 lines]
+    WS --> WSHub[WebSocket Hub]
+    WS --> BotAI[Bot AI Scheduler]
+    WS --> PU[Power-Up Authority]
+    WS --> MP[Match Phase]
+    WS --> Snap[Snapshot Optimizer]
+    BotAI --> BB[botBrain.js]
+    BotAI --> BS[botSteering.js]
+    BotAI --> PW[physics-worker]
+    PU --> PM[powerUpManager.js]
+    PU --> PE[powerUpEffects.js]
+    style WS fill:#fecaca,stroke:#dc2626
+</pre>
+                            </div>
+                            <div class="bg-green-50 rounded p-4">
+                                <h5 class="font-medium text-green-800 mb-2 text-center">AFTER (Deepened)</h5>
+                                <pre class="mermaid">
+graph TD
+    WS[ws-server.js<br/>~150 lines<br/>Composition Root]
+    WS --> WSHub[WebSocketHub]
+    WS --> BAS[BotAIScheduler]
+    WS --> PUA[PowerUpAuthority]
+    WS --> MPC[MatchPhaseController]
+    WS --> SO[SnapshotOptimizer]
+    BAS --> BB[botBrain.js]
+    BAS --> BS[botSteering.js]
+    BAS --> PW[physics-worker.mjs]
+    PUA --> PM[powerUpManager.js]
+    PUA --> PE[powerUpEffects.js]
+    PUA --> PW
+    style WS fill:#bbf7d0,stroke:#16a34a
+</pre>
+                            </div>
+                        </div>
+                    </div>
+                </article>
+
+                <!-- Candidate 3: Physics Worker Decomposition -->
+                <article class="card bg-white rounded-lg shadow p-6">
+                    <div class="flex items-start justify-between mb-4">
+                        <div>
+                            <h2 class="text-xl font-semibold text-gray-900">3. Decompose physics-worker.mjs</h2>
+                            <p class="text-gray-600 mt-1">
+                                ~1100 lines: simulation loop, player/bot/tinCan management, collision events, snapshot
+                                building
+                            </p>
+                        </div>
+                        <span class="badge-worth px-2 py-1 rounded text-xs font-medium">Worth Exploring</span>
+                    </div>
+
+                    <div class="grid grid-cols-1 lg:grid-cols-3 gap-4 mb-4">
+                        <div class="bg-gray-50 rounded p-4">
+                            <h4 class="font-medium text-gray-700 mb-2">Files Involved</h4>
+                            <ul class="text-sm text-gray-600 space-y-1">
+                                <li>server/physics-worker.mjs (1100+ lines)</li>
+                                <li>src/utils/baseGame.js (shared physics functions)</li>
+                                <li>server/powerUpEffects.js</li>
+                            </ul>
+                        </div>
+                        <div class="bg-gray-50 rounded p-4">
+                            <h4 class="font-medium text-gray-700 mb-2">Problem (Shallowness)</h4>
+                            <ul class="text-sm text-gray-600 space-y-1">
+                                <li>
+                                    Single worker owns <strong>4 concerns</strong>: simulation step, entity lifecycle
+                                    (player/bot/tinCan), collision event processing, snapshot serialization
+                                </li>
+                                <li>
+                                    Entity management duplicated: player add/remove, bot add/remove, tinCan
+                                    add/initialize all inline
+                                </li>
+                                <li>
+                                    Collision event handling mixes <strong>impact resolution</strong> with
+                                    <strong>network notification</strong>
+                                </li>
+                                <li>Snapshot building inline — hard to test serialization separately</li>
+                                <li>
+                                    Bot jump phase tracking duplicated from client logic (should use shared
+                                    jumpStateMachine)
+                                </li>
+                            </ul>
+                        </div>
+                        <div class="bg-gray-50 rounded p-4">
+                            <h4 class="font-medium text-gray-700 mb-2">Solution (Deepening)</h4>
+                            <ul class="text-sm text-gray-600 space-y-1">
+                                <li>
+                                    Extract <strong>EntityRegistry</strong> module (add/remove/get players, bots,
+                                    tinCans)
+                                </li>
+                                <li>
+                                    Extract <strong>CollisionProcessor</strong> module (event drain → impact resolution
+                                    → network events)
+                                </li>
+                                <li>
+                                    Extract <strong>SnapshotBuilder</strong> module (playerList + tinCanList
+                                    serialization)
+                                </li>
+                                <li>
+                                    Extract <strong>BotPhysicsAdapter</strong> (apply bot inputs, track jump phase using
+                                    shared jumpStateMachine)
+                                </li>
+                                <li>
+                                    Simulation loop becomes: processInputs → stepPhysics → processCollisions →
+                                    buildSnapshot
+                                </li>
+                            </ul>
+                        </div>
+                    </div>
+
+                    <div class="bg-green-50 border-l-4 border-green-500 p-4 mb-4">
+                        <h4 class="font-medium text-green-800 mb-2">Benefits (Locality & Leverage)</h4>
+                        <ul class="text-sm text-green-700 space-y-1">
+                            <li>
+                                <strong>Locality</strong>: Entity lifecycle, collision processing, snapshot format each
+                                in one place
+                            </li>
+                            <li>
+                                <strong>Leverage</strong>: SnapshotBuilder testable without Rapier; CollisionProcessor
+                                reusable for client-side prediction validation
+                            </li>
+                            <li>
+                                <strong>Shared Logic</strong>: Bot jump phase uses
+                                <code>jumpStateMachine.js</code> (single source of truth per architecture.md)
+                            </li>
+                            <li>
+                                <strong>Tests</strong>: Pure function tests for snapshot serialization, collision
+                                resolution math
+                            </li>
+                        </ul>
+                    </div>
+                </article>
+
+                <!-- Candidate 4: Game Store Decomposition -->
+                <article class="card bg-white rounded-lg shadow p-6">
+                    <div class="flex items-start justify-between mb-4">
+                        <div>
+                            <h2 class="text-xl font-semibold text-gray-900">4. Decompose useGameStore.js</h2>
+                            <p class="text-gray-600 mt-1">
+                                ~400+ lines: game state, audio, player, multiplayer, bots, visual settings, debug,
+                                effects, power-ups, notifications
+                            </p>
+                        </div>
+                        <span class="badge-worth px-2 py-1 rounded text-xs font-medium">Worth Exploring</span>
+                    </div>
+
+                    <div class="grid grid-cols-1 lg:grid-cols-3 gap-4 mb-4">
+                        <div class="bg-gray-50 rounded p-4">
+                            <h4 class="font-medium text-gray-700 mb-2">Files Involved</h4>
+                            <ul class="text-sm text-gray-600 space-y-1">
+                                <li>src/store/useGameStore.js (400+ lines)</li>
+                                <li>src/components/Player/botRoster.js</li>
+                                <li>src/utils/SoundManager.js</li>
+                            </ul>
+                        </div>
+                        <div class="bg-gray-50 rounded p-4">
+                            <h4 class="font-medium text-gray-700 mb-2">Problem (Shallowness)</h4>
+                            <ul class="text-sm text-gray-600 space-y-1">
+                                <li>
+                                    Single store owns <strong>10+ unrelated domains</strong>: game phase, audio, player
+                                    stats, multiplayer, bots, visual settings, debug, effects, power-ups, notifications
+                                </li>
+                                <li>
+                                    Selectors like <code>useShallow((state) => state.mobileInput)</code> scattered
+                                    across components
+                                </li>
+                                <li>
+                                    Actions mutate disparate state: <code>setDashBlur</code> next to
+                                    <code>spawnPlayerAtRandomLocation</code>
+                                </li>
+                                <li>Bot roster built inline with deterministic seed — not a separate module</li>
+                                <li>
+                                    Deletion test: removing store would <strong>concentrate</strong> — it's a "god
+                                    store"
+                                </li>
+                            </ul>
+                        </div>
+                        <div class="bg-gray-50 rounded p-4">
+                            <h4 class="font-medium text-gray-700 mb-2">Solution (Deepening)</h4>
+                            <ul class="text-sm text-gray-600 space-y-1">
+                                <li>
+                                    Split into <strong>domain stores</strong> using Zustand's middleware composition:
+                                </li>
+                                <li><code>useGamePhaseStore</code> — phase, timer, countdown, match state</li>
+                                <li><code>useAudioStore</code> — volumes, reverb, current track</li>
+                                <li><code>usePlayerStore</code> — health, skin, stats, position, animations</li>
+                                <li>
+                                    <code>useMultiplayerStore</code> — remotePlayers, wsRef, lastServerState, network
+                                    status
+                                </li>
+                                <li><code>useBotStore</code> — botNames, bots, matchScore (import from botRoster)</li>
+                                <li>
+                                    <code>useVisualSettingsStore</code> — performancePreset, settings, debugCategories
+                                </li>
+                                <li><code>useEffectsStore</code> — dashBlur, shockwaves, rippleTimer, knockback</li>
+                                <li><code>usePowerUpStore</code> — powerUp, powerUps, coinCount, notification</li>
+                                <li>
+                                    Compose with <code>create</code> + <code>subscribeWithSelector</code> per domain
+                                </li>
+                            </ul>
+                        </div>
+                    </div>
+
+                    <div class="bg-green-50 border-l-4 border-green-500 p-4 mb-4">
+                        <h4 class="font-medium text-green-800 mb-2">Benefits (Locality & Leverage)</h4>
+                        <ul class="text-sm text-green-700 space-y-1">
+                            <li><strong>Locality</strong>: Audio logic stays in audio store; bot logic in bot store</li>
+                            <li>
+                                <strong>Leverage</strong>: useAudioStore reusable in menu; useBotStore testable without
+                                game phase
+                            </li>
+                            <li>
+                                <strong>Re-render Reduction</strong>: Components subscribe only to their domain (no
+                                <code>useShallow</code> needed)
+                            </li>
+                            <li><strong>Tests</strong>: Each store testable in isolation with minimal mocks</li>
+                        </ul>
+                    </div>
+                </article>
+
+                <!-- Candidate 5: Bot AI Seam Deepening -->
+                <article class="card bg-white rounded-lg shadow p-6">
+                    <div class="flex items-start justify-between mb-4">
+                        <div>
+                            <h2 class="text-xl font-semibold text-gray-900">5. Deepen Bot AI Seam</h2>
+                            <p class="text-gray-600 mt-1">
+                                botBrain.js + botSteering.js + ws-server.js + physics-worker.mjs — logic leaks across 4
+                                files
+                            </p>
+                        </div>
+                        <span class="badge-worth px-2 py-1 rounded text-xs font-medium">Worth Exploring</span>
+                    </div>
+
+                    <div class="grid grid-cols-1 lg:grid-cols-3 gap-4 mb-4">
+                        <div class="bg-gray-50 rounded p-4">
+                            <h4 class="font-medium text-gray-700 mb-2">Files Involved</h4>
+                            <ul class="text-sm text-gray-600 space-y-1">
+                                <li>server/botBrain.js (decision logic)</li>
+                                <li>server/botSteering.js (heading math)</li>
+                                <li>server/ws-server.js (30Hz scheduler)</li>
+                                <li>server/physics-worker.mjs (input application, jump phase)</li>
+                                <li>src/shared/jumpStateMachine.js (shared — should be used by bots)</li>
+                            </ul>
+                        </div>
+                        <div class="bg-gray-50 rounded p-4">
+                            <h4 class="font-medium text-gray-700 mb-2">Problem (Leaky Seams)</h4>
+                            <ul class="text-sm text-gray-600 space-y-1">
+                                <li>
+                                    <strong>Decision → Steering → Scheduler → Worker</strong> chain has no clear
+                                    interface
+                                </li>
+                                <li>
+                                    botBrain returns <code>{mode, targetPos, wantSlide, wantJump}</code> but ws-server
+                                    overrides slide/jump from decision
+                                </li>
+                                <li>
+                                    botSteering computes <code>rotation</code> (camRot) but physics-worker expects
+                                    <code>rotation</code> (world movement direction) — naming mismatch
+                                </li>
+                                <li>
+                                    Bot jump phase tracked in <strong>3 places</strong>: botBrain (mind.jumpPhase),
+                                    ws-server (bot.jumpPhase), physics-worker (p.jumpPhase)
+                                </li>
+                                <li>
+                                    Architecture.md says: "Physics worker is sole authority for bot animation state" but
+                                    botBrain also tracks jumpPhase
+                                </li>
+                            </ul>
+                        </div>
+                        <div class="bg-gray-50 rounded p-4">
+                            <h4 class="font-medium text-gray-700 mb-2">Solution (Deepen Seam)</h4>
+                            <ul class="text-sm text-gray-600 space-y-1">
+                                <li>
+                                    Define <strong>BotAIInterface</strong>:
+                                    <code>decide(mind, worldState) → BotDecision</code> where BotDecision = { targetPos,
+                                    input: {w,a,s,d,jump,slide}, rotation }
+                                </li>
+                                <li>
+                                    botBrain.js exports <strong>only</strong> <code>decideBotAction</code> returning
+                                    BotDecision
+                                </li>
+                                <li>
+                                    botSteering.js becomes <strong>internal</strong> to botBrain (not imported by
+                                    ws-server)
+                                </li>
+                                <li>
+                                    ws-server's BotAIScheduler calls <code>decideBotAction</code>, sends
+                                    <code>BotDecision.input</code> + <code>BotDecision.rotation</code> to worker
+                                </li>
+                                <li>
+                                    Physics-worker applies input directly;
+                                    <strong>jump phase tracked only in worker</strong> using shared
+                                    <code>jumpStateMachine.js</code>
+                                </li>
+                                <li>
+                                    Bot animation state (<code>anim</code>) computed
+                                    <strong>only in worker</strong> from physics state (hSpeed, grounded, sliding,
+                                    jumpPhase)
+                                </li>
+                            </ul>
+                        </div>
+                    </div>
+
+                    <div class="bg-green-50 border-l-4 border-green-500 p-4 mb-4">
+                        <h4 class="font-medium text-green-800 mb-2">Benefits (Locality & Leverage)</h4>
+                        <ul class="text-sm text-green-700 space-y-1">
+                            <li>
+                                <strong>Single Source of Truth</strong>: jumpStateMachine.js used by client, server,
+                                bots (per architecture.md)
+                            </li>
+                            <li>
+                                <strong>Seam Clarity</strong>: "One adapter = hypothetical, two = real" — BotAIInterface
+                                + Worker = real seam
+                            </li>
+                            <li>
+                                <strong>Testability</strong>: botBrain testable with pure worldState inputs; no
+                                ws-server or worker needed
+                            </li>
+                            <li>
+                                <strong>Leverage</strong>: Same BotDecision interface works for different bot
+                                personalities
+                            </li>
+                        </ul>
+                    </div>
+
+                    <div class="diagram-container">
+                        <h4 class="font-medium text-gray-700 mb-2">Seam Before / After</h4>
+                        <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+                            <div class="bg-red-50 rounded p-4">
+                                <h5 class="font-medium text-red-800 mb-2 text-center">BEFORE (Leaky)</h5>
+                                <pre class="mermaid">
+graph LR
+    BB[botBrain.js] -->|decideBotAction| WS[ws-server.js]
+    BS[botSteering.js] -->|computeBotSteering| WS
+    WS -->|30Hz loop| WS
+    WS -->|postMessage input| PW[physics-worker.mjs]
+    PW -->|jumpPhase tracking| PW
+    BB -->|jumpPhase tracking| BB
+    WS -->|jumpPhase tracking| WS
+    style BB fill:#fecaca,stroke:#dc2626
+    style BS fill:#fecaca,stroke:#dc2626
+    style WS fill:#fecaca,stroke:#dc2626
+    style PW fill:#fecaca,stroke:#dc2626
+</pre
+                                >
+                            </div>
+                            <div class="bg-green-50 rounded p-4">
+                                <h5 class="font-medium text-green-800 mb-2 text-center">AFTER (Deep Seam)</h5>
+                                <pre class="mermaid">
+graph LR
+    BB[botBrain.js] -->|decideBotAction → BotDecision| BAS[BotAIScheduler]
+    BAS -->|postMessage BotDecision.input + rotation| PW[physics-worker.mjs]
+    PW -->|stepJumpState<br/>(shared jumpStateMachine)| PW
+    PW -->|anim from physics state| PW
+    JSM[jumpStateMachine.js] -.->|shared| PW
+    JSM -.->|shared| Client[PlayerController]
+    style BB fill:#bbf7d0,stroke:#16a34a
+    style BAS fill:#bbf7d0,stroke:#16a34a
+    style PW fill:#bbf7d0,stroke:#16a34a
+</pre>
+                            </div>
+                        </div>
+                    </div>
+                </article>
+
+                <!-- Candidate 6: Power-Up Authority Seam -->
+                <article class="card bg-white rounded-lg shadow p-6">
+                    <div class="flex items-start justify-between mb-4">
+                        <div>
+                            <h2 class="text-xl font-semibold text-gray-900">6. Deepen Power-Up Authority Seam</h2>
+                            <p class="text-gray-600 mt-1">
+                                powerUpManager.js + powerUpEffects.js + ws-server.js + physics-worker.mjs — collection
+                                logic split
+                            </p>
+                        </div>
+                        <span class="badge-speculative px-2 py-1 rounded text-xs font-medium">Speculative</span>
+                    </div>
+
+                    <div class="grid grid-cols-1 lg:grid-cols-3 gap-4 mb-4">
+                        <div class="bg-gray-50 rounded p-4">
+                            <h4 class="font-medium text-gray-700 mb-2">Files Involved</h4>
+                            <ul class="text-sm text-gray-600 space-y-1">
+                                <li>server/powerUpManager.js (spawn loop, collection)</li>
+                                <li>server/powerUpEffects.js (durations, multipliers)</li>
+                                <li>server/ws-server.js (collection validation, broadcast)</li>
+                                <li>server/physics-worker.mjs (apply power-up to player)</li>
+                                <li>src/config/playerConfig.js (POWERUP_EFFECTS, POWERUP_DURATIONS)</li>
+                            </ul>
+                        </div>
+                        <div class="bg-gray-50 rounded p-4">
+                            <h4 class="font-medium text-gray-700 mb-2">Problem (Leaky Seams)</h4>
+                            <ul class="text-sm text-gray-600 space-y-1">
+                                <li>
+                                    Collection validation in ws-server.js (lines 600-700) —
+                                    <strong>not in powerUpManager</strong>
+                                </li>
+                                <li>powerUpManager.handleCollection called from ws-server but also does broadcast</li>
+                                <li>
+                                    powerUpEffects has <code>normalizePowerUp</code>, <code>getSpeedMultiplier</code>,
+                                    <code>isPowerUpExpired</code> — used by worker
+                                </li>
+                                <li>
+                                    Worker applies power-up via <code>setPowerUp</code> message but also checks expiry
+                                </li>
+                                <li>
+                                    Client also has power-up logic in PlayerController (speed multiplier for movement)
+                                </li>
+                            </ul>
+                        </div>
+                        <div class="bg-gray-50 rounded p-4">
+                            <h4 class="font-medium text-gray-700 mb-2">Solution (Deepen Seam)</h4>
+                            <ul class="text-sm text-gray-600 space-y-1">
+                                <li>Extract <strong>PowerUpAuthority</strong> module with interface:</li>
+                                <li>
+                                    <code>spawn() → PowerUp[]</code>,
+                                    <code>validateCollection(collectorPos, powerUp) → boolean</code>,
+                                    <code>applyEffect(player, powerUp) → PowerUpState</code>,
+                                    <code>tick(powerUps, players) → {expired, active}</code>
+                                </li>
+                                <li>ws-server delegates collection validation to PowerUpAuthority</li>
+                                <li>Worker delegates expiry check to PowerUpAuthority</li>
+                                <li>
+                                    Client imports <code>getSpeedMultiplier</code> from shared config (already done)
+                                </li>
+                                <li>Single source of truth for power-up config (playerConfig.js)</li>
+                            </ul>
+                        </div>
+                    </div>
+
+                    <div class="bg-green-50 border-l-4 border-green-500 p-4 mb-4">
+                        <h4 class="font-medium text-green-800 mb-2">Benefits (Locality & Leverage)</h4>
+                        <ul class="text-sm text-green-700 space-y-1">
+                            <li><strong>Locality</strong>: All power-up rules in one module</li>
+                            <li>
+                                <strong>Leverage</strong>: PowerUpAuthority testable with fake time/positions; reusable
+                                for custom modes
+                            </li>
+                            <li>
+                                <strong>Seam Clarity</strong>: Clear interface between authority and consumers
+                                (ws-server, worker, client)
+                            </li>
+                        </ul>
+                    </div>
+                </article>
+            </section>
+
+            <!-- Top Recommendation -->
+            <section class="mt-12 p-6 bg-blue-50 border-l-4 border-blue-500 rounded-r-lg">
+                <h2 class="text-2xl font-bold text-blue-900 mb-4">
+                    🎯 Top Recommendation: Start with Candidate 1 (PlayerController Decomposition)
+                </h2>
+                <div class="grid grid-cols-1 md:grid-cols-2 gap-6 text-blue-800">
+                    <div>
+                        <h3 class="font-semibold mb-2">Why First?</h3>
+                        <ul class="space-y-2">
+                            <li>
+                                ✅ <strong>Highest friction</strong> — 1800 lines touched in every movement feature
+                                (Plans 1-4 just extracted hooks from it)
+                            </li>
+                            <li>
+                                ✅ <strong>Clear seams already exist</strong> — useSlideController, useDashController,
+                                useJumpController, usePlayerMovement are already extracted
+                            </li>
+                            <li>
+                                ✅ <strong>Low risk</strong> — Camera, Network, Collision are already somewhat isolated
+                                in code blocks
+                            </li>
+                            <li>
+                                ✅ <strong>Immediate testability win</strong> — Each extracted module gets pure-function
+                                tests
+                            </li>
+                            <li>
+                                ✅ <strong>AI navigation</strong> — Biggest pain point for finding logic in
+                                PlayerController
+                            </li>
+                        </ul>
+                    </div>
+                    <div>
+                        <h3 class="font-semibold mb-2">Suggested Order</h3>
+                        <ol class="space-y-2 list-decimal list-inside">
+                            <li>Extract <code>CameraController</code> (pure math, no deps)</li>
+                            <li>
+                                Extract <code>NetworkBroadcaster</code> (adapter pattern, testable with mock sendUpdate)
+                            </li>
+                            <li>
+                                Extract <code>CollisionHandler</code> (impact resolution, uses shared resolveImpact)
+                            </li>
+                            <li>Refactor PlayerController to orchestrate</li>
+                            <li>Add unit tests for each module</li>
+                            <li>Run full test suite + build verification</li>
+                        </ol>
+                    </div>
+                </div>
+            </section>
+
+            <!-- Architecture Vocabulary Note -->
+            <section class="mt-8 p-4 bg-gray-100 rounded-lg">
+                <h3 class="font-semibold text-gray-700 mb-2">
+                    Architecture Vocabulary Used (per codebase-design skill)
+                </h3>
+                <dl class="grid grid-cols-1 md:grid-cols-2 gap-2 text-sm">
+                    <dt class="font-medium">Module</dt>
+                    <dd>A unit of code with a narrow interface that hides complexity</dd>
+                    <dt class="font-medium">Interface</dt>
+                    <dd>The test surface — what callers depend on</dd>
+                    <dt class="font-medium">Depth</dt>
+                    <dd>Interface simpler than implementation (deep = good)</dd>
+                    <dt class="font-medium">Seam</dt>
+                    <dd>A place where two modules meet; "one adapter = hypothetical, two = real"</dd>
+                    <dt class="font-medium">Adapter</dt>
+                    <dd>Code that translates between a module's interface and its caller</dd>
+                    <dt class="font-medium">Leverage</dt>
+                    <dd>How much a module simplifies its callers</dd>
+                    <dt class="font-medium">Locality</dt>
+                    <dd>Related logic lives together; changing one thing touches one module</dd>
+                    <dt class="font-medium">Deletion Test</dt>
+                    <dd>Would deleting this concentrate complexity (deep) or just move it (shallow)?</dd>
+                </dl>
+            </section>
+
+            <!-- ADR Conflicts Note -->
+            <section class="mt-4 p-4 bg-yellow-50 border-l-4 border-yellow-500 rounded-r-lg">
+                <h3 class="font-semibold text-yellow-800 mb-2">⚠️ ADR Conflicts Check</h3>
+                <p class="text-yellow-700 text-sm">
+                    No ADR files found in <code>docs/adr/</code>. If ADRs exist elsewhere, Candidates 5 & 6 (Bot AI
+                    Seam, Power-Up Seam) may contradict existing decisions about server-authoritative physics. Marked as
+                    "Worth Exploring" and "Speculative" respectively — only pursue if friction is real enough to warrant
+                    revisiting.
+                </p>
+            </section>
+        </div>
+
+        <script>
+            mermaid.initialize({
+                startOnLoad: true,
+                theme: "base",
+                themeVariables: {
+                    primaryColor: "#fef3c7",
+                    primaryTextColor: "#92400e",
+                    primaryBorderColor: "#f59e0b",
+                    lineColor: "#9ca3af",
+                    secondaryColor: "#dbeafe",
+                    tertiaryColor: "#f3f4f6",
+                },
+            });
+        </script>
+    </body>
+</html>

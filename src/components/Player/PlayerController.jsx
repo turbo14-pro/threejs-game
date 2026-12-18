@@ -1568,7 +1568,13 @@ export default function PlayerController({sendUpdate, rigidBodyRef: sharedBodyRe
 
             // Only react to sliding attacks (not when we are the victim)
             if (slideState.current.isSliding) {
-                debugLog("impact", "🛠️ LOCAL COLLISION: sliding:", slideState.current.isSliding, "target:", other.userData?.id);
+                debugLog(
+                    "impact",
+                    "🛠️ LOCAL COLLISION: sliding:",
+                    slideState.current.isSliding,
+                    "target:",
+                    other.userData?.id
+                );
                 debugLog("impact", "💥 Slide IMPACT! Launching Victim...");
 
                 // --- SLIDE TERMINATION ON IMPACT ---
