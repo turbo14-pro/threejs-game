@@ -1,9 +1,11 @@
 import React, {useEffect, useRef, useMemo, useCallback} from "react";
+import VanillaTilt from "vanilla-tilt";
 import "./GlassSurface.css";
 import {GlassSurface as BaseGlassSurface} from "@imsvidskiy/glass-surface-react";
 
 /**
  * GlassSurface component - wraps the local @imsvidskiy/glass-surface-react
+ * Uses vanilla-tilt.js for tilt functionality
  *
  * Props:
  * - width: number (optional - omit to let CSS control width)
@@ -24,9 +26,15 @@ import {GlassSurface as BaseGlassSurface} from "@imsvidskiy/glass-surface-react"
  * - refraction?: boolean (optional)
  * - renderer?: 'auto' | 'webgl' | 'svg' (optional)
  * - children?: React.ReactNode (optional)
- * - maxTiltAngle?: number (optional, default 20) - maximum tilt in degrees
- * - lerpFactor?: number (optional, default 0.05) - smoothing factor for tilt animation
+ * - maxTilt?: number (optional, default 35) - maximum tilt in degrees
+ * - maxTiltHover?: number (optional, default 3) - maximum tilt when hovering over glass
+ * - speed?: number (optional, default 300) - transition speed in ms
+ * - floatSpeed?: number (optional, default 0.15) - speed of floating animation (degrees per second)
+ * - floatAmplitude?: number (optional, default 3) - amplitude of floating animation in degrees
  * - dynamicDisplaceSrc?: string (optional) - URL for dynamic displacement backdrop
+ * - sheen?: boolean (optional, default true) - enable sheen/reflection overlay
+ * - sheenColor?: string (optional, default 'rgba(255,255,255,0.15)') - color of the sheen gradient
+ * - sheenAngle?: number (optional, default 120) - angle of the sheen gradient in degrees
  */
 export default function GlassSurface({
     width,
@@ -50,8 +58,14 @@ export default function GlassSurface({
     dynamicDisplaceSrc,
     style,
     className,
-    maxTiltAngle = 20,
-    lerpFactor = 0.05,
+    maxTilt = 35,
+    maxTiltHover = 3,
+    speed = 100,
+    floatSpeed = 0.15,
+    floatAmplitude = 3,
+    sheen = true,
+    sheenColor = "rgba(255,255,255,0.15)",
+    sheenAngle = 120,
 }) {
     // Memoize backdrop to prevent re-creation on every render
     const finalBackdrop = useMemo(() => {
@@ -66,90 +80,126 @@ export default function GlassSurface({
     const resolvedHeight = height ?? "auto";
 
     const surfaceRef = useRef(null);
+    const tiltRef = useRef(null);
+    const floatRafRef = useRef(null);
+    const isHoveringRef = useRef(false);
+    const isTouchDeviceRef = useRef(false);
 
-    const lerp = useCallback((start, end, amount) => {
-        return (1 - amount) * start + amount * end;
-    }, []);
-
-    const remap = useCallback((value, oldMax, newMax) => {
-        const newValue = ((value + oldMax) * (newMax * 2)) / (oldMax * 2) - newMax;
-        return Math.min(Math.max(newValue, -newMax), newMax);
-    }, []);
-
+    // Initialize vanilla-tilt
     useEffect(() => {
         // Respect prefers-reduced-motion
         const prefersReduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
         if (prefersReduced) return;
 
         const card = surfaceRef.current?.querySelector(".glass-surface");
-        if (!card) return;
+        const content = surfaceRef.current?.querySelector(".glass-surface__content");
+        if (!card || !content) return;
 
-        const handleMouseMove = (event) => {
-            const rect = card.getBoundingClientRect();
-            const centerX = (rect.left + rect.right) / 2;
-            const centerY = (rect.top + rect.bottom) / 2;
-            const posX = event.clientX - centerX;
-            const posY = event.clientY - centerY;
-            // Normalize against the window (not the card) so the tilt tracks the mouse
-            // anywhere inside .menu, which fills the whole window.
-            const x = remap(posX, window.innerWidth / 2, maxTiltAngle);
-            const y = remap(posY, window.innerHeight / 2, maxTiltAngle);
-            card.dataset.rotateX = x;
-            card.dataset.rotateY = -y;
+        // Detect touch device
+        isTouchDeviceRef.current = "ontouchstart" in window || navigator.maxTouchPoints > 0;
+
+        // Initialize vanilla-tilt with full-page listening so tilt works everywhere in window
+        tiltRef.current = VanillaTilt.init(card, {
+            max: maxTilt,
+            speed: speed,
+            glare: false,
+            "max-glare": 0,
+            scale: 1,
+            perspective: 1000,
+            easing: "cubic-bezier(.03,.98,.52,.99)",
+            transition: true,
+            reset: true,
+            reverse: false,
+            gyroscope: true,
+            gyroscopeMinAngleX: -45,
+            gyroscopeMaxAngleX: 45,
+            gyroscopeMinAngleY: -45,
+            gyroscopeMaxAngleY: 45,
+            "full-page-listening": true, // Track mouse across entire page
+        });
+
+        // Handle hover state on CONTENT (not glass surface) for reduced tilt
+        let isContentHovered = false;
+
+        const handleContentMouseEnter = () => {
+            isContentHovered = true;
+            if (tiltRef.current) {
+                tiltRef.current.updateSettings({max: maxTiltHover});
+            }
         };
 
-        const handleMouseLeave = () => {
-            card.dataset.rotateX = 0;
-            card.dataset.rotateY = 0;
+        const handleContentMouseLeave = () => {
+            isContentHovered = false;
+            if (tiltRef.current) {
+                tiltRef.current.updateSettings({max: maxTilt});
+            }
         };
 
-        window.addEventListener("mousemove", handleMouseMove);
-        document.documentElement.addEventListener("mouseleave", handleMouseLeave);
+        content.addEventListener("mouseenter", handleContentMouseEnter);
+        content.addEventListener("mouseleave", handleContentMouseLeave);
 
-        let rafId;
-        const update = () => {
-            let currentX = parseFloat(card.style.getPropertyValue("--rotateY"));
-            let currentY = parseFloat(card.style.getPropertyValue("--rotateX"));
-            if (isNaN(currentX)) currentX = 0;
-            if (isNaN(currentY)) currentY = 0;
-            const targetX = parseFloat(card.dataset.rotateX) || 0;
-            const targetY = parseFloat(card.dataset.rotateY) || 0;
-            const x = lerp(currentX, targetX, lerpFactor);
-            const y = lerp(currentY, targetY, lerpFactor);
-            card.style.setProperty("--rotateY", x + "deg");
-            card.style.setProperty("--rotateX", y + "deg");
-            card.style.setProperty("--posY", x * 10 + "px");
-            card.style.setProperty("--posX", y * 10 + "px");
-            // Set foil/glare position variables (map tilt to -50..50 range)
-            // Max tilt ~35deg maps to ~50% offset
-            const mx = (x / 35) * 50;
-            const my = (y / 35) * 50;
+        // Update CSS variables from vanilla-tilt values
+        const updateCssVariables = () => {
+            if (!tiltRef.current) return;
+
+            const {x, y} = tiltRef.current.getValues();
+            // vanilla-tilt returns x (rotateY) and y (rotateX) in degrees
+            // x: positive = tilt right, y: positive = tilt down
+            const rotateX = -y; // CSS rotateX: positive = tilt up
+            const rotateY = x; // CSS rotateY: positive = tilt right
+
+            card.style.setProperty("--rotateX", rotateX.toFixed(2) + "deg");
+            card.style.setProperty("--rotateY", rotateY.toFixed(2) + "deg");
+
+            // Map tilt to -50..50 range for foil/glare positioning
+            // Max tilt maps to ~50% offset
+            const mx = (rotateY / maxTilt) * 50;
+            const my = (rotateX / maxTilt) * 50;
             card.style.setProperty("--mx", mx.toFixed(1));
             card.style.setProperty("--my", my.toFixed(1));
-            card.style.setProperty("--rx", x.toFixed(1));
-            const px = 50 - (x / 35) * 50;
+            card.style.setProperty("--rx", rotateY.toFixed(1));
+
+            // Sheen position (percentage)
+            const px = 50 - (rotateY / maxTilt) * 50;
             card.style.setProperty("--px", px.toFixed(1) + "%");
-            rafId = requestAnimationFrame(update);
         };
-        rafId = requestAnimationFrame(update);
+
+        // Listen for tilt changes
+        card.addEventListener("tiltChange", updateCssVariables);
+
+        // Also update on each frame for smooth floating
+        let lastTime = performance.now();
+        const floatUpdate = (currentTime) => {
+            if (!isContentHovered && !isTouchDeviceRef.current && tiltRef.current) {
+                // Floating animation when not hovering over content
+                const time = currentTime / 1000;
+                const floatX = Math.sin(time * floatSpeed * 0.7) * floatAmplitude;
+                const floatY = Math.cos(time * floatSpeed * 1.1) * floatAmplitude * 0.7;
+
+                // Apply floating by temporarily setting tilt values
+                tiltRef.current.setValues([floatY, -floatX]); // vanilla-tilt expects [y, x]
+            }
+            updateCssVariables();
+            floatRafRef.current = requestAnimationFrame(floatUpdate);
+        };
+        floatRafRef.current = requestAnimationFrame(floatUpdate);
+
+        // Initial update
+        updateCssVariables();
 
         return () => {
-            window.removeEventListener("mousemove", handleMouseMove);
-            document.documentElement.removeEventListener("mouseleave", handleMouseLeave);
-            cancelAnimationFrame(rafId);
+            content.removeEventListener("mouseenter", handleContentMouseEnter);
+            content.removeEventListener("mouseleave", handleContentMouseLeave);
+            card.removeEventListener("tiltChange", updateCssVariables);
+            if (floatRafRef.current) {
+                cancelAnimationFrame(floatRafRef.current);
+            }
+            if (tiltRef.current) {
+                tiltRef.current.destroy();
+                tiltRef.current = null;
+            }
         };
-    }, [
-        maxTiltAngleX,
-        maxTiltAngleY,
-        maxTiltAngleHoverX,
-        maxTiltAngleHoverY,
-        lerpFactor,
-        lerpFactorHover,
-        floatSpeed,
-        floatAmplitude,
-        remap,
-        lerp,
-    ]);
+    }, [maxTilt, maxTiltHover, speed, floatSpeed, floatAmplitude]);
 
     const sheenElement = sheen ? (
         <>
@@ -188,7 +238,8 @@ export default function GlassSurface({
                 refraction={refraction}
                 renderer={renderer}
                 style={style}
-                className={className}>
+                className={className}
+                sheen={sheenElement}>
                 {children}
             </BaseGlassSurface>
         </div>

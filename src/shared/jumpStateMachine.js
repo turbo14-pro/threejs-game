@@ -76,7 +76,7 @@ function getDoubleJumpVelocity() {
 /**
  * Main jump state machine step function.
  * Mutates `state` in place and returns actions for the caller to execute.
- * 
+ *
  * @param {Object} state - Mutable jump state object
  * @param {Object} input - Frame input
  * @param {Object} config - Configuration
@@ -86,15 +86,7 @@ export function stepJumpState(state, input, config) {
     const {animConfig, powerUp} = config;
 
     // Destructure input
-    const {
-        delta,
-        currentlyGrounded,
-        veryCloseToGround,
-        jumpingInput,
-        walkingInput,
-        moveDir,
-        currentVelocity,
-    } = input;
+    const {delta, currentlyGrounded, veryCloseToGround, jumpingInput, walkingInput, moveDir, currentVelocity} = input;
 
     // Actions to return
     const actions = {
@@ -106,11 +98,7 @@ export function stepJumpState(state, input, config) {
 
     // Check for landing: coming from air/doublejump, moving down, very close to ground
     // This runs regardless of currentlyGrounded so we can detect landing the frame before glue sensor hits
-    if (
-        (state.phase === "air" || state.phase === "doublejump") &&
-        currentVelocity.y <= 0.1 &&
-        veryCloseToGround
-    ) {
+    if ((state.phase === "air" || state.phase === "doublejump") && currentVelocity.y <= 0.1 && veryCloseToGround) {
         state.phase = "land";
         state.jumpTimer = getLandDuration(animConfig);
         actions.soundTrigger = "land";

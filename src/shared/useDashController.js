@@ -1,5 +1,5 @@
-import { canUseDash, getDashConfig, shouldEndDash } from "../config/playerConfig.js";
-import { soundManager } from "../utils/SoundManager.js";
+import {canUseDash, getDashConfig, shouldEndDash} from "../config/playerConfig.js";
+import {soundManager} from "../utils/SoundManager.js";
 
 /**
  * useDashController - Pure function for dash state machine integration
@@ -32,8 +32,8 @@ export function useDashController({
         isDashing: isDashing ?? false,
         dashCooldown: dashCooldown ?? 0,
         prevDashInput: prevDashInput ?? false,
-        dashDir: dashDir ?? { x: 0, y: 0, z: 0 },
-        dashStartPos: dashStartPos ?? { x: 0, y: 0, z: 0 },
+        dashDir: dashDir ?? {x: 0, y: 0, z: 0},
+        dashStartPos: dashStartPos ?? {x: 0, y: 0, z: 0},
         dashSoundRef: dashSoundRef ?? null,
         dashFadeRef: dashFadeRef ?? false,
         isDashingVisual: isDashingVisual ?? false,
@@ -51,12 +51,12 @@ export function useDashController({
             state.isDashing = true;
             state.isDashingVisual = true;
             state.activateDash = true;
-            
+
             // Store dash direction in camera forward (flat on XZ)
             state.dashDir.x = -Math.sin(rotationY);
             state.dashDir.z = -Math.cos(rotationY);
             state.dashDir.y = 0;
-            
+
             // Store start position for distance tracking
             if (rigidBodyRef.current) {
                 const pos = rigidBodyRef.current.translation();
@@ -64,33 +64,35 @@ export function useDashController({
                 state.dashStartPos.y = pos.y;
                 state.dashStartPos.z = pos.z;
             }
-            
+
             // Lock player visual rotation to face dash direction
             const targetRotationY = Math.atan2(state.dashDir.x, state.dashDir.z);
-            
+
             // Snap pre-dash velocity to zero so dash speed is clean
             if (rigidBodyRef.current) {
                 const preDashVel = rigidBodyRef.current.linvel();
                 const safePreDashY = Number.isFinite(preDashVel.y) ? preDashVel.y : 0;
-                rigidBodyRef.current.setLinvel({ x: 0, y: safePreDashY, z: 0 }, true);
+                rigidBodyRef.current.setLinvel({x: 0, y: safePreDashY, z: 0}, true);
             }
-            
+
             // Trigger radial blur
             if (setDashBlur) {
                 setDashBlur(true);
             }
-            
+
             // Trigger ripple
             if (triggerRipple) {
                 triggerRipple(0.8);
             }
-            
+
             // Play dash sound
             const sm = soundManagerParam || soundManager;
             if (sm) {
                 if (state.dashSoundRef) {
                     // Stop existing sound
-                    try { state.dashSoundRef.stop(); } catch {}
+                    try {
+                        state.dashSoundRef.stop();
+                    } catch {}
                     state.dashSoundRef = null;
                 }
                 state.dashSoundRef = sm.playPositional("dash", playerGroupRef.current, 1.0, 5, 1.0, 50, false);
@@ -102,33 +104,32 @@ export function useDashController({
     if (state.isDashing) {
         const dashConfig = getDashConfig(powerUp?.rarity);
         const dashVelocity = dashConfig.baseSpeed * dashConfig.speedMultiplier;
-        
+
         // Check if dash should end
         let shouldEnd = false;
         if (rigidBodyRef.current) {
             const currentPos = rigidBodyRef.current.translation();
             const travelDistance = Math.sqrt(
-                (currentPos.x - state.dashStartPos.x) ** 2 + 
-                (currentPos.z - state.dashStartPos.z) ** 2
+                (currentPos.x - state.dashStartPos.x) ** 2 + (currentPos.z - state.dashStartPos.z) ** 2
             );
-            
+
             const currentVel = rigidBodyRef.current.linvel();
             const hSpeed = Math.sqrt(currentVel.x ** 2 + currentVel.z ** 2);
-            
-            if (shouldEndDash({ travelDistance, maxDistance: dashConfig.maxDistance, hSpeed })) {
+
+            if (shouldEndDash({travelDistance, maxDistance: dashConfig.maxDistance, hSpeed})) {
                 shouldEnd = true;
             }
         }
-        
+
         if (shouldEnd) {
             state.isDashing = false;
             state.isDashingVisual = false;
             state.dashCooldown = getDashConfig(powerUp?.rarity).cooldown;
-            
+
             if (setDashBlur) {
                 setDashBlur(false);
             }
-            
+
             // Start rapid fade-out of the dash sound when dash ends
             if (state.dashSoundRef) {
                 state.dashFadeRef = true;
@@ -144,7 +145,9 @@ export function useDashController({
             state.dashSoundRef.volume = next;
         }
         if (next <= 0) {
-            try { state.dashSoundRef.stop(); } catch {}
+            try {
+                state.dashSoundRef.stop();
+            } catch {}
             state.dashSoundRef = null;
             state.dashFadeRef = false;
         }
