@@ -1356,7 +1356,7 @@ export default function PlayerController({sendUpdate, rigidBodyRef: sharedBodyRe
                         anim: {
                             mv: moving,
                             dir: currentMoveDir,
-                            jp: currentPhase,
+                            jp: jumpPhase,
                             spr: !walkingInput,
                         },
                     });
