@@ -23,3 +23,234 @@ test("returns isSliding=false when no slide input", () => {
     expect(result.isSliding).toBe(false);
     expect(result.activateSlide).toBeDefined();
 });
+
+test("activates slide when grounded, moving, not walking, and cooldown ready", () => {
+    const setLinvel = vi.fn();
+    const result = useSlideController({
+        slidingInput: true,
+        isSliding: false,
+        currentlyGrounded: true,
+        moving: true,
+        walkingInput: false,
+        slideCooldown: 0,
+        rigidBodyRef: {
+            current: {
+                translation: () => ({x: 0, y: 0, z: 0}),
+                linvel: () => ({x: 10, y: 0, z: 0}),
+                setLinvel,
+            },
+        },
+        playerGroupRef: {current: {}},
+        delta: 1 / 60,
+        powerUp: null,
+        audioFlag: () => false, // Disable sound for this test
+    });
+    expect(result.isSliding).toBe(true);
+    expect(result.activateSlide).toBe(true);
+    expect(result.slideTimer).toBeGreaterThan(0);
+    expect(setLinvel).toHaveBeenCalled();
+});
+
+test("scales slide duration based on horizontal velocity (0.1s at low speed, 0.6s at full)", () => {
+    // Low speed - should get minimum duration (0.1s)
+    const setLinvelLow = vi.fn();
+    const resultLow = useSlideController({
+        slidingInput: true,
+        isSliding: false,
+        currentlyGrounded: true,
+        moving: true,
+        walkingInput: false,
+        slideCooldown: 0,
+        rigidBodyRef: {
+            current: {
+                translation: () => ({x: 0, y: 0, z: 0}),
+                linvel: () => ({x: 1, y: 0, z: 0}), // Low speed
+                setLinvel: setLinvelLow,
+            },
+        },
+        playerGroupRef: {current: {}},
+        delta: 1 / 60,
+        powerUp: null,
+        audioFlag: () => false,
+    });
+    expect(resultLow.slideTimer).toBe(0.1); // Minimum duration
+
+    // High speed - should get maximum duration (0.6s)
+    const setLinvelHigh = vi.fn();
+    const resultHigh = useSlideController({
+        slidingInput: true,
+        isSliding: false,
+        currentlyGrounded: true,
+        moving: true,
+        walkingInput: false,
+        slideCooldown: 0,
+        rigidBodyRef: {
+            current: {
+                translation: () => ({x: 0, y: 0, z: 0}),
+                linvel: () => ({x: 40, y: 0, z: 0}), // High speed
+                setLinvel: setLinvelHigh,
+            },
+        },
+        playerGroupRef: {current: {}},
+        delta: 1 / 60,
+        powerUp: null,
+        audioFlag: () => false,
+    });
+    expect(resultHigh.slideTimer).toBe(0.6); // Maximum duration
+
+    // Medium speed - should scale linearly (slideHSpeed / 10) but clamped to 0.6
+    const setLinvelMed = vi.fn();
+    const resultMed = useSlideController({
+        slidingInput: true,
+        isSliding: false,
+        currentlyGrounded: true,
+        moving: true,
+        walkingInput: false,
+        slideCooldown: 0,
+        rigidBodyRef: {
+            current: {
+                translation: () => ({x: 0, y: 0, z: 0}),
+                linvel: () => ({x: 20, y: 0, z: 0}), // Medium speed
+                setLinvel: setLinvelMed,
+            },
+        },
+        playerGroupRef: {current: {}},
+        delta: 1 / 60,
+        powerUp: null,
+        audioFlag: () => false,
+    });
+    expect(resultMed.slideTimer).toBe(0.6); // 20/10 = 2.0, but clamped to 0.6 max
+});
+
+test("applies slide burst (direction * 1.5) on activation", () => {
+    const setLinvel = vi.fn();
+    const result = useSlideController({
+        slidingInput: true,
+        isSliding: false,
+        currentlyGrounded: true,
+        moving: true,
+        walkingInput: false,
+        slideCooldown: 0,
+        rigidBodyRef: {
+            current: {
+                translation: () => ({x: 0, y: 0, z: 0}),
+                linvel: () => ({x: 10, y: 0, z: 0}),
+                setLinvel,
+            },
+        },
+        playerGroupRef: {current: {}},
+        delta: 1 / 60,
+        powerUp: null,
+        audioFlag: () => false,
+    });
+    // Should call setLinvel twice: once for upward momentum cancel, once for force down
+    expect(setLinvel).toHaveBeenCalledTimes(2);
+    // First call: y = min(y, 0) - cancel upward momentum
+    expect(setLinvel).toHaveBeenNthCalledWith(1, {x: 10, y: 0, z: 0}, true);
+    // Second call: y = -5 - force down impulse
+    expect(setLinvel).toHaveBeenNthCalledWith(2, {x: 10, y: -5, z: 0}, true);
+});
+
+test("cancels upward momentum (setLinvel y = min(y, 0))", () => {
+    const setLinvel = vi.fn();
+    const result = useSlideController({
+        slidingInput: true,
+        isSliding: false,
+        currentlyGrounded: true,
+        moving: true,
+        walkingInput: false,
+        slideCooldown: 0,
+        rigidBodyRef: {
+            current: {
+                translation: () => ({x: 0, y: 0, z: 0}),
+                linvel: () => ({x: 10, y: 20, z: 0}), // Upward momentum
+                setLinvel,
+            },
+        },
+        playerGroupRef: {current: {}},
+        delta: 1 / 60,
+        powerUp: null,
+        audioFlag: () => false,
+    });
+    // First call should set y to min(20, 0) = 0
+    expect(setLinvel).toHaveBeenNthCalledWith(1, {x: 10, y: 0, z: 0}, true);
+});
+
+test("applies force down impulse (y = -5)", () => {
+    const setLinvel = vi.fn();
+    const result = useSlideController({
+        slidingInput: true,
+        isSliding: false,
+        currentlyGrounded: true,
+        moving: true,
+        walkingInput: false,
+        slideCooldown: 0,
+        rigidBodyRef: {
+            current: {
+                translation: () => ({x: 0, y: 0, z: 0}),
+                linvel: () => ({x: 10, y: 0, z: 0}),
+                setLinvel,
+            },
+        },
+        playerGroupRef: {current: {}},
+        delta: 1 / 60,
+        powerUp: null,
+        audioFlag: () => false,
+    });
+    // Second call should set y to -5
+    expect(setLinvel).toHaveBeenNthCalledWith(2, {x: 10, y: -5, z: 0}, true);
+});
+
+test("plays slide sound when audioFlag allows", () => {
+    const soundManager = {playPositional: vi.fn(() => ({volume: 1, stop: vi.fn()}))};
+    const result = useSlideController({
+        slidingInput: true,
+        isSliding: false,
+        currentlyGrounded: true,
+        moving: true,
+        walkingInput: false,
+        slideCooldown: 0,
+        rigidBodyRef: {
+            current: {
+                translation: () => ({x: 0, y: 0, z: 0}),
+                linvel: () => ({x: 10, y: 0, z: 0}),
+                setLinvel: vi.fn(),
+            },
+        },
+        playerGroupRef: {current: {}},
+        delta: 1 / 60,
+        powerUp: null,
+        audioFlag: () => true, // Enable sound
+        soundManager,
+    });
+    expect(result.slideSoundRef).toBeDefined();
+    expect(soundManager.playPositional).toHaveBeenCalledWith("slide", {}, 1.0, 5, 1.0, 50, false);
+});
+
+test("releases existing slide sound on re-activation", () => {
+    const mockSound = {stop: vi.fn(), volume: 1};
+    const soundManager = {playPositional: vi.fn(() => mockSound), release: vi.fn()};
+    const result = useSlideController({
+        slidingInput: true,
+        isSliding: false,
+        currentlyGrounded: true,
+        moving: true,
+        walkingInput: false,
+        slideCooldown: 0,
+        rigidBodyRef: {
+            current: {
+                translation: () => ({x: 0, y: 0, z: 0}),
+                linvel: () => ({x: 10, y: 0, z: 0}),
+                setLinvel: vi.fn(),
+            },
+        },
+        playerGroupRef: {current: {}},
+        delta: 1 / 60,
+        powerUp: null,
+        audioFlag: () => true,
+        soundManager,
+        slideSoundRef: mockSound, // Existing sound
+    });
+    expect(soundManager.release).toHaveBeenCalledWith(mockSound);
+    expect(result.slideSoundRef).toBe(mockSound);
+});
