@@ -35,6 +35,8 @@ export function useSlideController({
         activateSlide: false,
     };
 
+    const sm = soundManagerParam || soundManager;
+
     // Decrement cooldown
     if (state.slideCooldown > 0) {
         state.slideCooldown -= delta;
@@ -66,7 +68,6 @@ export function useSlideController({
 
         // Play slide sound if audioFlag allows
         const slideFlag = audioFlag("slideSound");
-        const sm = soundManagerParam || soundManager;
         if (slideFlag) {
             // Release any existing slide sound so a fresh one plays on every slide start.
             if (state.slideSoundRef) {
@@ -79,9 +80,64 @@ export function useSlideController({
         }
     }
 
-    // Slide timer decay logic will go here
+    // Slide timer decay and end logic (runs after activation so new slides can expire in same frame)
+    if (state.isSliding) {
+        state.slideTimer -= delta;
+        if (state.slideTimer <= 0 || !currentlyGrounded) {
+            state.isSliding = false;
+            // Set slide cooldown to prevent spamming when blocked by an obstacle.
+            // Cooldown scales with how brief the slide was — short slides (blocked)
+            // get a shorter cooldown, full slides get a longer one.
+            state.slideCooldown = Math.max(0.3, state.intendedSlideDuration / 2);
 
-    // Slide sound fade logic will go here
+            // Start rapid fade-out of the slide sound when sliding stops.
+            if (audioFlag("slideSound") && state.slideSoundRef) {
+                state.slideFadeRef = true;
+            }
+        }
+    }
+
+    // Rapid fade-out of the slide sound — runs every frame until volume reaches 0.
+    // Gated by slideFadeRef (not isSliding) so the fade continues across frames
+    // after setIsSliding(false) has been called.
+    if (state.slideFadeRef && state.slideSoundRef) {
+        if (!audioFlag("slideSound")) {
+            try {
+                sm.release(state.slideSoundRef);
+            } catch {}
+            state.slideSoundRef = null;
+            state.slideFadeRef = false;
+        } else {
+            try {
+                // THREE.Audio uses .volume property, not .getVolume() method
+                // Rapid fade: drop volume by ~5 per second (0.05 per 10ms frame)
+                const cur = Number.isFinite(state.slideSoundRef.volume) ? state.slideSoundRef.volume : 1.0;
+                const next = Math.max(0, cur - 6 * delta);
+                state.slideSoundRef.volume = next;
+
+                if (next <= 0.01) {
+                    // Defer the detach — an inline parent.remove() here splices
+                    // the children array while three is traversing it.
+                    try {
+                        sm.release(state.slideSoundRef);
+                    } catch {}
+                    state.slideSoundRef = null;
+                    state.slideFadeRef = false;
+                }
+            } catch {
+                try {
+                    sm.release(state.slideSoundRef);
+                } catch {}
+                state.slideSoundRef = null;
+                state.slideFadeRef = false;
+            }
+        }
+    } else if (state.slideSoundRef && !audioFlag("slideSound")) {
+        try {
+            sm.release(state.slideSoundRef);
+        } catch {}
+        state.slideSoundRef = null;
+    }
 
     return {
         isSliding: state.isSliding,
