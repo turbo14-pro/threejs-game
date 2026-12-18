@@ -6,12 +6,7 @@ import * as THREE from "three";
 import PlayerModel, {ContactShadow} from "./PlayerModel.jsx";
 import {useGameStore} from "../../store/useGameStore";
 import {useShallow} from "zustand/react/shallow";
-import {
-    PLAYER_BASELINE,
-    getMaxJumps,
-    getPowerUpEffect,
-    getActionIntensity,
-} from "../../config/playerConfig";
+import {PLAYER_BASELINE, getMaxJumps, getPowerUpEffect, getActionIntensity} from "../../config/playerConfig";
 import {setLocalPlayerWorldPos, setLocalPlayerWorldVel} from "../World/items/PowerUpCoin.jsx";
 import {damageBot, applyBotKnockback, getBotVelocity} from "./botRegistry.js";
 import {BOT_COMBAT} from "./BotAI.jsx";
@@ -318,7 +313,7 @@ export default function PlayerController({sendUpdate, rigidBodyRef: sharedBodyRe
     // P1-#9: caps how many frames a teleport may keep re-applying (see useFrame).
     const teleportRetries = useRef(0);
     const lastDamageTime = useRef(0);
-    
+
     const externalForce = useRef(new THREE.Vector3());
     const worldVelocityRef = useRef(new THREE.Vector3());
     const hSpeedRef = useRef(0); // Horizontal velocity, synced from useFrame for animation speed
@@ -361,7 +356,6 @@ export default function PlayerController({sendUpdate, rigidBodyRef: sharedBodyRe
     const intendedSlideDuration = useRef(0.6); // The slide duration set at slide start
     const dashSoundRef = useRef(null); // Reference to fade dash sound
     const dashFadeRef = useRef(false); // True while dash sound is fading out
-    
 
     // Baseline movement speeds (from PLAYER_BASELINE) — used by the footstep callback
     // which lives outside useFrame and needs stable references.
@@ -982,7 +976,7 @@ export default function PlayerController({sendUpdate, rigidBodyRef: sharedBodyRe
                     rayDirG,
                     groundShape,
                     0.0,
-                    2.6, // Distance from center for 5m pill (bottom is at -2.5), extends 0.1 below
+                    2.5, // Distance from center for 5m pill (bottom is at -2.5), extends 0.1 below
                     true,
                     null,
                     0x00010001,
@@ -1898,14 +1892,17 @@ export default function PlayerController({sendUpdate, rigidBodyRef: sharedBodyRe
                     ) : (
                         <PlayerModel
                             isMoving={jumpPhase === "none" ? isMoving : true}
-                            moveDir={jumpPhase === "none" ? moveDir : (jumpResultRef.current.jumpLock?.dir ?? "for")}
+                            moveDir={jumpPhase === "none" ? moveDir : jumpResultRef.current.jumpLock?.dir ?? "for"}
                             jumpPhase={jumpPhase}
-                            isSprinting={jumpPhase === "none" ? !isWalking : (jumpResultRef.current.jumpLock?.sprint ?? false)}
+                            isSprinting={
+                                jumpPhase === "none" ? !isWalking : jumpResultRef.current.jumpLock?.sprint ?? false
+                            }
                             isSliding={isSliding}
                             hSpeed={hSpeedRef.current}
                             onFootstep={playFootstep}
                             config={animConfig}
                             jumpTransitionId={jumpTransitionId}
+                            jumpResultRef={jumpResultRef}
                         />
                     )}
                 </group>

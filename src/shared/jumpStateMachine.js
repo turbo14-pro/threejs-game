@@ -51,11 +51,12 @@ function getLiftoffTriggerTime(animConfig, isSprint) {
 
 /**
  * Calculate double-jump duration from animConfig
+ * Doublejump animations play at normal speed (30fps), not 1.6x like jump launch/land
  */
 function getDoubleJumpDuration(animConfig, isBack) {
     const config = isBack ? animConfig?.doublejump_back : animConfig?.doublejump;
     const frames = config?.frames || 10;
-    return frames / (30 * 1.6);
+    return frames / 30; // 30fps, not 48fps (1.6x) - doublejump plays at normal speed
 }
 
 /**

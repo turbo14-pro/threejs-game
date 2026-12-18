@@ -19,6 +19,7 @@ const PlayerModel = ({
     config,
     skinOverride,
     jumpTransitionId = 0,
+    jumpResultRef,
 }) => {
     // Hook calls must be at the top level - moved outside useMemo
     const {localSkin, globalAnimConfig} = useGameStore(
@@ -50,7 +51,7 @@ const PlayerModel = ({
                 run_for: "melee.run.for.glb",
                 run_bac: "melee.run.bac.glb",
                 slide: "melee.slide.glb",
-                doublejump: {file: "melee.doublejump.glb", frames: 20},
+                doublejump: {file: "melee.doublejump.glb", frames: 29},
                 doublejump_back: {file: "melee.doublejumpback.glb", frames: 27},
                 jump: {file: "melee.jump.glb", launchFrames: 4, landFrames: 10},
                 run_jump: {file: "melee.run.jump.glb", launchFrames: 4, landFrames: 10},
@@ -108,7 +109,11 @@ const PlayerModel = ({
     // Determine the correct animation state based on movement and jump status
     const animState = useMemo(() => {
         if (jumpPhase === "doublejump") {
-            return moveDir === "bac" ? "doublejump_back" : "doublejump";
+            // Use jumpLock.dir (locked at jump start) for doublejump direction,
+            // not current moveDir. This ensures the animation matches the jump direction
+            // at the moment of the double jump, not the current input direction.
+            const jumpLockDir = jumpResultRef?.current?.jumpLock?.dir ?? "for";
+            return jumpLockDir === "bac" ? "doublejump_back" : "doublejump";
         }
         if (jumpPhase !== "none") {
             const jumpPrefix = isSprinting ? "run_jump" : "jump";
@@ -124,7 +129,7 @@ const PlayerModel = ({
             return `${movePrefix}_${moveDir}`;
         }
         return "idle";
-    }, [isMoving, isSprinting, jumpPhase, moveDir, isSliding]);
+    }, [isMoving, isSprinting, jumpPhase, moveDir, isSliding, jumpResultRef]);
     // 1. Initialize Mixer
     const mixer = useMemo(() => {
         if (!clone) return null;

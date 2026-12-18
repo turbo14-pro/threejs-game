@@ -339,8 +339,8 @@ describe("useJumpController", () => {
 
         // Second double jump (jumpCount goes from 2 to 3) - should work with jump power-up (maxJumps=3)
         // Need to exit doublejump phase first
-        // doublejump duration = 15 frames / (30 * 1.6) = 15/48 = 0.3125s = 18.75 frames at 60fps
-        for (let i = 0; i < 20; i++) {
+        // doublejump duration = 15 frames / 30 = 0.5s = 30 frames at 60fps
+        for (let i = 0; i < 35; i++) {
             useJumpController(jumpState, {
                 currentlyGrounded: false,
                 veryCloseToGround: false,
