@@ -975,14 +975,14 @@ export default function PlayerController({sendUpdate, rigidBodyRef: sharedBodyRe
                 const shapeRotation = {w: 1.0, x: 0.0, y: 0.0, z: 0.0};
                 const rayDirG = {x: 0, y: -1, z: 0};
 
-                // 1. Glue Sensor (Long): Keeps physics stable
+                // 1. Glue Sensor (Long): Keeps physics stable - extends slightly below capsule bottom
                 const glueHit = world.castShape(
                     probePos,
                     shapeRotation,
                     rayDirG,
                     groundShape,
                     0.0,
-                    2.6, // Distance from center for 5m pill (bottom is at -2.5)
+                    2.6, // Distance from center for 5m pill (bottom is at -2.5), extends 0.1 below
                     true,
                     null,
                     0x00010001,
@@ -991,15 +991,15 @@ export default function PlayerController({sendUpdate, rigidBodyRef: sharedBodyRe
                 );
                 currentlyGrounded = glueHit !== null;
 
-                // 2. Impact Sensor (Short): Only triggers landing animation when very close to ground
-                // Use shorter distance (1.5) so it only triggers when character is actually near ground
+                // 2. Impact Sensor (Longer): Triggers landing animation EARLIER (when higher above ground)
+                // Must be LONGER than glue sensor so it detects ground first
                 const impactHit = world.castShape(
                     probePos,
                     shapeRotation,
                     rayDirG,
                     groundShape,
                     0.0,
-                    1.5, // Shorter distance for landing detection
+                    3.0, // Longer distance (3.0 > 2.6) so it hits ground FIRST
                     true,
                     null,
                     0x00010001,
