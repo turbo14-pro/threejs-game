@@ -25,6 +25,7 @@ import {
 } from "../../shared/characterControl.js";
 import {useDashController} from "../../shared/useDashController.js";
 import {useJumpController} from "../../shared/useJumpController.js";
+import {useSlideController} from "../../shared/useSlideController.js";
 import {createInitialJumpState} from "../../shared/jumpStateMachine.js";
 import {soundManager, computeHitVolume} from "../../utils/SoundManager";
 import {audioFlag} from "../../utils/audioDebugFlags";
@@ -308,8 +309,6 @@ export default function PlayerController({sendUpdate, rigidBodyRef: sharedBodyRe
     }, []);
 
     // --- REFS / TIMERS ---
-    const slideTimer = useRef(0);
-    const slideSoundRef = useRef(null); // Reference to fade slide sound
     // P1-#9: caps how many frames a teleport may keep re-applying (see useFrame).
     const teleportRetries = useRef(0);
     const lastDamageTime = useRef(0);
@@ -344,18 +343,24 @@ export default function PlayerController({sendUpdate, rigidBodyRef: sharedBodyRe
     }, []);
     useEffect(
         () => () => {
-            stopLoopSound(slideSoundRef);
             stopLoopSound(dashSoundRef);
         },
         [stopLoopSound]
     );
     const preImpactVelocity = useRef(new THREE.Vector3());
     const isSlidingRef = useRef(false); // Mirror isSliding state for collision handler (avoids stale closure)
-    const slideFadeRef = useRef(false); // True while slide sound is fading out
-    const slideCooldown = useRef(0); // Seconds remaining before another slide can start
-    const intendedSlideDuration = useRef(0.6); // The slide duration set at slide start
     const dashSoundRef = useRef(null); // Reference to fade dash sound
     const dashFadeRef = useRef(false); // True while dash sound is fading out
+
+    // Slide state (managed by useSlideController hook)
+    const slideState = useRef({
+        isSliding: false,
+        slideCooldown: 0,
+        slideTimer: 0,
+        intendedSlideDuration: 0.6,
+        slideSoundRef: null,
+        slideFadeRef: false,
+    });
 
     // Baseline movement speeds (from PLAYER_BASELINE) — used by the footstep callback
     // which lives outside useFrame and needs stable references.
@@ -1025,111 +1030,41 @@ export default function PlayerController({sendUpdate, rigidBodyRef: sharedBodyRe
             // debugLog(`[Move Debug] moveX: ${moveX.toFixed(2)}, moveZ: ${moveZ.toFixed(2)}, moving: ${moving}`);
         }
 
-        // 2. SLIDE LOGIC
-        // Decay slide cooldown each frame
-        if (slideCooldown.current > 0) slideCooldown.current -= delta;
+        // 2. SLIDE LOGIC (using useSlideController hook)
+        const slideResult = useSlideController({
+            slidingInput,
+            isSliding: slideState.current.isSliding,
+            currentlyGrounded,
+            moving,
+            walkingInput,
+            slideCooldown: slideState.current.slideCooldown,
+            rigidBodyRef,
+            playerGroupRef,
+            delta,
+            powerUp,
+            audioFlag,
+            soundManager,
+            slideTimer: slideState.current.slideTimer,
+            intendedSlideDuration: slideState.current.intendedSlideDuration,
+            slideSoundRef: slideState.current.slideSoundRef,
+            slideFadeRef: slideState.current.slideFadeRef,
+        });
 
-        if (slidingInput && !isSliding && currentlyGrounded && moving && !walkingInput && slideCooldown.current <= 0) {
-            setIsSliding(true);
-            // Tie slide duration to horizontal velocity — if blocked by an obstacle
-            // (low velocity), the slide is very brief. If moving freely, full duration.
-            const slideStartVel = rigidBodyRef.current.linvel();
-            const slideHSpeed = Math.sqrt(slideStartVel.x * slideStartVel.x + slideStartVel.z * slideStartVel.z);
-            // Scale slide duration: 0.1s at low speed, up to 0.6s at full speed
-            const slideDuration = Math.max(0.1, Math.min(0.6, slideHSpeed / 10));
-            slideTimer.current = slideDuration;
-            intendedSlideDuration.current = slideDuration;
+        // Update slide state from hook
+        slideState.current.isSliding = slideResult.isSliding;
+        slideState.current.slideCooldown = slideResult.slideCooldown;
+        slideState.current.slideTimer = slideResult.slideTimer;
+        slideState.current.intendedSlideDuration = slideResult.intendedSlideDuration;
+        slideState.current.slideSoundRef = slideResult.slideSoundRef;
+        slideState.current.slideFadeRef = slideResult.slideFadeRef;
 
-            // Add a burst of speed
-            direction.multiplyScalar(1.5);
-            // Ensure we don't carry upward momentum when starting a slide
-            const curVel = rigidBodyRef.current.linvel();
-            const safeCurX = Number.isFinite(curVel.x) ? curVel.x : 0;
-            const safeCurY = Number.isFinite(curVel.y) ? curVel.y : 0;
-            const safeCurZ = Number.isFinite(curVel.z) ? curVel.z : 0;
-            rigidBodyRef.current.setLinvel({x: safeCurX, y: Math.min(safeCurY, 0), z: safeCurZ}, true);
-            // Force player down a little to stay close to ground
-            // removed duplicate curVel declaration
-            rigidBodyRef.current.setLinvel({x: safeCurX, y: -5, z: safeCurZ}, true);
-            // --- AUDIO DEBUG (bisect step 1) -------------------------------------
-            // The slide-sound block is gated behind the `slideSound` debug flag
-            // so we can toggle it from the console during bisecting.
-            //
-            //   audioDebug.set('slideSound', true)   // re-enable the slide sound
-            //   audioDebug.set('slideSound', false)  // disable the slide sound
-            //
-            // Enable slide sound — plays at player position with volume based on horizontal speed
-            const slideFlag = audioFlag("slideSound");
-
-            if (slideFlag) {
-                // Release any existing slide sound so a fresh one plays on every slide start.
-                // Without this, the old fading-out sound blocks creation of a new one.
-                if (slideSoundRef.current) {
-                    stopLoopSound(slideSoundRef);
-                    slideSoundRef.current = null;
-                }
-
-                slideSoundRef.current = soundManager.playPositional(
-                    "slide",
-                    playerGroupRef.current,
-                    1.0,
-                    5,
-                    1.0,
-                    50,
-                    false
-                );
-            }
+        // Update React state for UI
+        if (slideResult.isSliding !== isSliding) {
+            setIsSliding(slideResult.isSliding);
         }
 
-        if (isSliding) {
-            slideTimer.current -= delta;
-            if (slideTimer.current <= 0 || !currentlyGrounded) {
-                setIsSliding(false);
-                // Set slide cooldown to prevent spamming when blocked by an obstacle.
-                // Cooldown scales with how brief the slide was — short slides (blocked)
-                // get a shorter cooldown, full slides get a longer one.
-                slideCooldown.current = Math.max(0.3, intendedSlideDuration.current / 2);
-
-                // Start rapid fade-out of the slide sound when sliding stops.
-                if (audioFlag("slideSound") && slideSoundRef.current) {
-                    slideFadeRef.current = true;
-                }
-            }
-        }
-
-        // Rapid fade-out of the slide sound — runs every frame until volume reaches 0.
-        // Gated by slideFadeRef (not isSliding) so the fade continues across frames
-        // after setIsSliding(false) has been called.
-        if (slideFadeRef.current && slideSoundRef.current) {
-            if (!audioFlag("slideSound")) {
-                stopLoopSound(slideSoundRef);
-                slideSoundRef.current = null;
-                slideFadeRef.current = false;
-            } else {
-                try {
-                    // THREE.Audio uses .volume property, not .getVolume() method
-                    // Rapid fade: drop volume by ~5 per second (0.05 per 10ms frame)
-                    const cur = Number.isFinite(slideSoundRef.current.volume) ? slideSoundRef.current.volume : 1.0;
-                    const next = Math.max(0, cur - 6 * delta);
-                    slideSoundRef.current.volume = next;
-
-                    if (next <= 0.01) {
-                        // P0-#2: defer the detach — an inline parent.remove() here splices
-                        // the children array while three is traversing it.
-                        stopLoopSound(slideSoundRef);
-                        slideSoundRef.current = null;
-                        slideFadeRef.current = false;
-                    }
-                } catch {
-                    stopLoopSound(slideSoundRef);
-                    slideSoundRef.current = null;
-                    slideFadeRef.current = false;
-                }
-            }
-        } else if (slideSoundRef.current && !audioFlag("slideSound")) {
-            stopLoopSound(slideSoundRef);
-            slideSoundRef.current = null;
-        }
+        // Mirror for collision handler
+        isSlidingRef.current = slideResult.isSliding;
 
         // 3. PASSIVE REGENERATION (Heals if not damaged for 5s)
         if (Date.now() - lastDamageTime.current > 5000 && playerHealth < 100) {
@@ -1142,7 +1077,7 @@ export default function PlayerController({sendUpdate, rigidBodyRef: sharedBodyRe
             ? getPowerUpEffect("speed", currentPowerUp.rarity, "speedMultiplier")
             : 1;
         const slideSpeed = PLAYER_BASELINE.movement.slideSpeed;
-        const speed = isSliding
+        const speed = slideState.current.isSliding
             ? slideSpeed * speedMultiplier
             : (walkingInput ? WALK_SPEED : SPRINT_SPEED) * speedMultiplier;
 
@@ -1615,7 +1550,7 @@ export default function PlayerController({sendUpdate, rigidBodyRef: sharedBodyRe
                 setTimeout(() => impactTracker.current.delete(uniqueId), 2000);
             }
 
-            if (isTinCan && isSlidingRef.current) {
+            if (isTinCan && slideState.current.isSliding) {
                 // Volume scales with player speed and powerup impact multiplier
                 const playerSpeed = Math.hypot(worldVelocityRef.current.x, worldVelocityRef.current.z);
                 const slidePowerUp = useGameStore.getState().powerUp;
@@ -1632,17 +1567,18 @@ export default function PlayerController({sendUpdate, rigidBodyRef: sharedBodyRe
             }
 
             // Only react to sliding attacks (not when we are the victim)
-            if (isSlidingRef.current) {
-                debugLog("impact", "🛠️ LOCAL COLLISION: sliding:", isSlidingRef.current, "target:", other.userData?.id);
+            if (slideState.current.isSliding) {
+                debugLog("impact", "🛠️ LOCAL COLLISION: sliding:", slideState.current.isSliding, "target:", other.userData?.id);
                 debugLog("impact", "💥 Slide IMPACT! Launching Victim...");
 
                 // --- SLIDE TERMINATION ON IMPACT ---
                 // When a sliding player collides with an obstacle that impacts their
                 // velocity, end the slide immediately (animation + sound).
                 // A simple clip off the side won't trigger this — only real impacts.
-                if (isSliding && slideSoundRef.current) {
+                if (slideState.current.isSliding && slideState.current.slideSoundRef) {
+                    slideState.current.isSliding = false;
+                    slideState.current.slideFadeRef = true;
                     setIsSliding(false);
-                    slideFadeRef.current = true;
                 }
 
                 // 1. PHYSICAL KICK (Newtonian Interaction)
@@ -1870,7 +1806,7 @@ export default function PlayerController({sendUpdate, rigidBodyRef: sharedBodyRe
                 userData={{
                     type: "player",
                     id: "local",
-                    isSliding,
+                    isSliding: slideState.current.isSliding,
                     slideMultiplier:
                         powerUp?.category === "slide"
                             ? getPowerUpEffect("slide", powerUp.rarity, "blastPowerMultiplier")
@@ -1912,7 +1848,7 @@ export default function PlayerController({sendUpdate, rigidBodyRef: sharedBodyRe
                             isSprinting={
                                 jumpPhase === "none" ? !isWalking : jumpResultRef.current.jumpLock?.sprint ?? false
                             }
-                            isSliding={isSliding}
+                            isSliding={slideState.current.isSliding}
                             hSpeed={hSpeedRef.current}
                             onFootstep={playFootstep}
                             config={animConfig}
