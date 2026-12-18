@@ -103,41 +103,52 @@ export function stepJumpState(state, input, config) {
         jumpTransitionIdIncrement: 0,
     };
 
+    // Check for landing: coming from air/doublejump, moving down, very close to ground
+    // This runs regardless of currentlyGrounded so we can detect landing the frame before glue sensor hits
+    if (
+        (state.phase === "air" || state.phase === "doublejump") &&
+        currentVelocity.y <= 0.1 &&
+        veryCloseToGround
+    ) {
+        state.phase = "land";
+        state.jumpTimer = getLandDuration(animConfig);
+        actions.soundTrigger = "land";
+        actions.jumpTransitionIdIncrement = 1;
+    }
+
     if (currentlyGrounded) {
         state.jumpCount = 0;
         state.jumpLock = null;
+    }
 
-        // Check for landing: coming from air/doublejump, moving down, very close to ground
-        if (
-            (state.phase === "air" || state.phase === "doublejump") &&
-            currentVelocity.y <= 0.1 &&
-            veryCloseToGround
-        ) {
-            state.phase = "land";
-            state.jumpTimer = getLandDuration(animConfig);
-            actions.soundTrigger = "land";
+    if (state.phase === "land" || state.phase === "none") {
+        state.jumpTimer -= delta;
+
+        // Transition from land to none when timer expires
+        if (state.phase === "land" && state.jumpTimer <= 0) {
+            state.phase = "none";
+            state.jumpTimer = 0;
+        }
+
+        // Rising-edge jump input detection (use prevJumpingInput from PREVIOUS frame)
+        // Only allow jump if grounded (or very close to ground for coyote time)
+        const canJump = currentlyGrounded || veryCloseToGround;
+        const jumpPressed = jumpingInput && !state.prevJumpingInput && canJump;
+        if (jumpPressed) {
+            state.phase = "launch";
+            const isSprint = !walkingInput;
+            state.jumpTimer = getLaunchDuration(animConfig, isSprint);
+            state.liftoffTriggered = false;
+            state.liftoffTime = getLiftoffTriggerTime(animConfig, isSprint);
+            state.jumpLock = {sprint: isSprint, dir: moveDir};
+            state.jumpCount = 1;
+            actions.soundTrigger = "launch";
             actions.jumpTransitionIdIncrement = 1;
         }
+    }
 
-        if (state.phase === "land" || state.phase === "none") {
-            state.jumpTimer -= delta;
-
-            // Rising-edge jump input detection (use prevJumpingInput from PREVIOUS frame)
-            const jumpPressed = jumpingInput && !state.prevJumpingInput;
-            if (jumpPressed) {
-                state.phase = "launch";
-                const isSprint = !walkingInput;
-                state.jumpTimer = getLaunchDuration(animConfig, isSprint);
-                state.liftoffTriggered = false;
-                state.liftoffTime = getLiftoffTriggerTime(animConfig, isSprint);
-                state.jumpLock = {sprint: isSprint, dir: moveDir};
-                state.jumpCount = 1;
-                actions.soundTrigger = "launch";
-                actions.jumpTransitionIdIncrement = 1;
-            }
-        }
-
-        // Update prevJumpingInput for next frame (AFTER rising-edge check)
+    // Update prevJumpingInput for next frame (AFTER rising-edge check)
+    if (currentlyGrounded) {
         state.prevJumpingInput = jumpingInput;
     }
 

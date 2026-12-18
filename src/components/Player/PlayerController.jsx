@@ -992,13 +992,14 @@ export default function PlayerController({sendUpdate, rigidBodyRef: sharedBodyRe
                 currentlyGrounded = glueHit !== null;
 
                 // 2. Impact Sensor (Short): Only triggers landing animation when very close to ground
+                // Use shorter distance (1.5) so it only triggers when character is actually near ground
                 const impactHit = world.castShape(
                     probePos,
                     shapeRotation,
                     rayDirG,
                     groundShape,
                     0.0,
-                    2.6,
+                    1.5, // Shorter distance for landing detection
                     true,
                     null,
                     0x00010001,
