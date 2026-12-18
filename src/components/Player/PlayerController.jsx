@@ -1165,6 +1165,21 @@ export default function PlayerController({sendUpdate, rigidBodyRef: sharedBodyRe
         const actualWalking = actualMoving && hSpeed < WALK_SPEED_THRESHOLD;
         actualWalkingRef.current = actualWalking;
 
+        // Compute travel direction from velocity (world space) for jump state machine
+        // This ensures double jump direction matches actual movement, not camera-relative input
+        let travelDir = "for";
+        if (hSpeed > 0.1) {
+            // Project velocity onto character's local forward/back axes
+            // Character forward in world space
+            const charForwardX = -Math.sin(rotationY.current);
+            const charForwardZ = -Math.cos(rotationY.current);
+            const velDotForward = currentVelocity.x * charForwardX + currentVelocity.z * charForwardZ;
+            travelDir = velDotForward >= 0 ? "for" : "bac";
+        } else {
+            // Fallback to moveDir when stationary
+            travelDir = moveDir;
+        }
+
         // Ground detection already calculated above
 
         // --- JUMP STATE MACHINE (shared) via useJumpController hook ---
@@ -1173,7 +1188,7 @@ export default function PlayerController({sendUpdate, rigidBodyRef: sharedBodyRe
             veryCloseToGround,
             jumpingInput,
             walkingInput,
-            moveDir,
+            moveDir: travelDir, // Use travel direction for jump logic
             currentVelocity,
             animConfig,
             powerUp,
