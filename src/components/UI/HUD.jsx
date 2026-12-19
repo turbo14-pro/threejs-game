@@ -8,7 +8,7 @@ import Options from "./Options.jsx";
 import LatencyGraph from "./LatencyGraph.jsx";
 import {PowerUpHUD} from "./PowerUpHUD.jsx";
 import {PowerUpNotification} from "./PowerUpNotification.jsx";
-import GlassSurface from "./GlassSurface";
+import {GlassPanel} from "./GlassPanel";
 import {Play, Settings, RotateCcw, LogOut, User} from "lucide-react";
 import {requestGamePointerLock} from "../../utils/gameCanvas.js";
 import "./Menu.css";
@@ -296,13 +296,7 @@ export default function HUD() {
 
             {/* Pause Menu Overlay */}
             {isPaused && (
-                <div className="menu">
-                    <GlassSurface
-                        borderRadius={38}
-                        distortionScale={-180}
-                        displace={0.5}
-                        backgroundOpacity={0.1}
-                        className="menu__surface">
+                <GlassPanel isOpen={true} width={4} height={3.5} distance={3.5} tiltIntensity={12}>
                         {showOptions ? (
                             <Options onBack={() => setShowOptions(false)} />
                         ) : showControls ? (
@@ -373,8 +367,7 @@ export default function HUD() {
                                 </div>
                             </>
                         )}
-                    </GlassSurface>
-                </div>
+                </GlassPanel>
             )}
 
             {/* Click-to-resume background */}
