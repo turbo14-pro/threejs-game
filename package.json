@@ -69,7 +69,6 @@
         "stats.js": "^0.17.0",
         "three": "^0.183.2",
         "three-mesh-bvh": "^0.9.9",
-        "vanilla-tilt": "^1.8.1",
         "zustand": "^5.0.12"
     }
 }
