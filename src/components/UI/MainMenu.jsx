@@ -2,7 +2,7 @@ import React, {useState, useEffect} from "react";
 import {useGameStore} from "../../store/useGameStore";
 import {useMenuKeyboard} from "../../hooks/useMenuKeyboard.js";
 import Options from "./Options.jsx";
-import GlassSurface from "./GlassSurface";
+import {GlassPanel} from "./GlassPanel";
 import {Play, Settings, User, AlertCircle, CheckCircle} from "lucide-react";
 import {requestGamePointerLock} from "../../utils/gameCanvas.js";
 import {validateUsername} from "../../utils/profanityFilter.js";
@@ -68,36 +68,35 @@ export default function MainMenu() {
     };
 
     return (
-        <div className="menu">
-            <GlassSurface borderRadius={38} distortionScale={-180} displace={0.5} backgroundOpacity={0.1}>
-                {page === "START" && (
-                    <>
-                        <h1 className="menu__title">FOOD FRENZY</h1>
-                        <div className="menu__stack">
-                            <div className="menu__username-field">
-                                <label htmlFor="username" className="menu__username-label">
-                                    <User size={18} strokeWidth={2} />
-                                    <span>USERNAME</span>
-                                </label>
-                                <div className="menu__username-input-wrapper">
-                                    <input
-                                        id="username"
-                                        type="text"
-                                        className={`menu__username-input ${
-                                            usernameError ? "menu__username-input--error" : ""
-                                        } ${usernameValid && username.length > 0 ? "menu__username-input--valid" : ""}`}
-                                        value={username}
-                                        onChange={handleUsernameChange}
-                                        placeholder="Enter your username..."
-                                        maxLength={20}
-                                        autoComplete="username"
-                                        autoFocus
-                                        disabled={isLoading}
-                                    />
-                                    {username.length > 0 && (
-                                        <span className="menu__username-status">
-                                            {usernameError ? (
-                                                <AlertCircle
+        <GlassPanel isOpen={true} width={4.5} height={3.5} distance={3.5} tiltIntensity={12}>
+            {page === "START" && (
+                <>
+                    <h1 className="menu__title">FOOD FRENZY</h1>
+                    <div className="menu__stack">
+                        <div className="menu__username-field">
+                            <label htmlFor="username" className="menu__username-label">
+                                <User size={18} strokeWidth={2} />
+                                <span>USERNAME</span>
+                            </label>
+                            <div className="menu__username-input-wrapper">
+                                <input
+                                    id="username"
+                                    type="text"
+                                    className={`menu__username-input ${
+                                        usernameError ? "menu__username-input--error" : ""
+                                    } ${usernameValid && username.length > 0 ? "menu__username-input--valid" : ""}`}
+                                    value={username}
+                                    onChange={handleUsernameChange}
+                                    placeholder="Enter your username..."
+                                    maxLength={20}
+                                    autoComplete="username"
+                                    autoFocus
+                                    disabled={isLoading}
+                                />
+                                {username.length > 0 && (
+                                    <span className="menu__username-status">
+                                        {usernameError ? (
+                                            <AlertCircle
                                                     size={16}
                                                     strokeWidth={2}
                                                     className="menu__username-status--error"
@@ -130,7 +129,6 @@ export default function MainMenu() {
                 )}
 
                 {page === "OPTIONS" && <Options onBack={() => setPage("START")} />}
-            </GlassSurface>
-        </div>
+        </GlassPanel>
     );
 }
