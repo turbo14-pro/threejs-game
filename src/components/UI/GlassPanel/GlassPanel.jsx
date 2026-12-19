@@ -74,7 +74,7 @@ export default function GlassPanel({
 
     // Camera-following logic: position panel in front of camera
     useFrame((state, _delta) => {
-        if (!groupRef.current || !camera) return;
+        if (!groupRef.current || !groupRef.current.position || !camera) return;
 
         // Get camera world position and rotation
         const cameraWorldPosition = new THREE.Vector3();
@@ -169,8 +169,6 @@ export default function GlassPanel({
             setOpacity(0);
         }
     }, [isOpen]);
-
-    if (!isOpen && opacity === 0) return null;
 
     return (
         <group ref={groupRef} scale={scale} opacity={opacity}>
