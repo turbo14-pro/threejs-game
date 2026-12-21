@@ -27,6 +27,9 @@ import {useDashController} from "../../shared/useDashController.js";
 import {useJumpController} from "../../shared/useJumpController.js";
 import {useSlideController} from "../../shared/useSlideController.js";
 import {createInitialJumpState} from "../../shared/jumpStateMachine.js";
+import {createInitialCameraState, updateCameraInput, stepCamera} from "../../shared/CameraController.js";
+import {createInitialNetworkState, stepNetwork, handleReconciliation} from "../../shared/NetworkBroadcaster.js";
+import {handleCollision as handleCollisionShared} from "../../shared/CollisionHandler.js";
 import {soundManager, computeHitVolume} from "../../utils/SoundManager";
 import {audioFlag} from "../../utils/audioDebugFlags";
 import {useGamepad} from "../../hooks/useGamepad.js";
@@ -122,27 +125,21 @@ export default function PlayerController({sendUpdate, rigidBodyRef: sharedBodyRe
     const powerUp = useGameStore(useShallow((state) => state.powerUp));
 
     // --- PLAYER STATE ---
-    const [isSliding, setIsSliding] = useState(false);
-    const [isMoving, setIsMoving] = useState(false);
-    const [isWalking, setIsWalking] = useState(false);
-    const [moveDir, setMoveDir] = useState("for");
-    const [jumpPhase, setJumpPhase] = useState("none"); // none, launch, air, land
-    const [jumpTransitionId, setJumpTransitionId] = useState(0);
+    // Note: isSliding, isMoving, isWalking, moveDir, jumpPhase, jumpTransitionId,
+    // jumpCount, isDashingVisual are now managed by shared hooks (useSlideController,
+    // useJumpController, useDashController). This file's useState declarations have been
+    // removed to eliminate duplicate state management.
     const animConfig = useGameStore(useShallow((state) => state.player.playerAnimations));
     const setPlayerAnimations = useGameStore((state) => state.setPlayerAnimations);
     const targetRotationY = useRef(Math.PI);
-    const [jumpCount, setJumpCount] = useState(0);
-    const [isDashingVisual, setIsDashingVisual] = useState(false);
-    const prevDashInput = useRef(false);
+    const rotationY = useRef(0);
     const isDashing = useRef(false);
+    const prevDashInput = useRef(false);
     const dashCooldown = useRef(0);
-    const dashDir = useRef(new THREE.Vector3());
-    const dashStartPos = useRef(new THREE.Vector3());
+    const physicsAccumulator = useRef(0);
     const netTick = useRef(0);
-    const physicsAccumulator = useRef(0); // Gates velocity application at 30Hz to match server
-    const netAccumulator = useRef(0);
-    const inputHistory = useRef([]); // [{ tick, pos, input, camRot }]
-    const sentInputs = useRef(new Map()); // sequenceId -> { tick, pos, input, camRot }
+    // Network state — owned by NetworkBroadcaster (pure function)
+    const netState = useRef(createInitialNetworkState());
 
     // --- JUMP STATE MACHINE (shared) ---
     const jumpState = useRef(createInitialJumpState());
@@ -157,156 +154,111 @@ export default function PlayerController({sendUpdate, rigidBodyRef: sharedBodyRe
         soundTrigger: null,
     });
 
-    // --- RECONCILIATION LISTENER ---
+    // --- RECONCILIATION LISTENER — Delegated to NetworkBroadcaster ---
     useEffect(() => {
         const unsubscribe = useGameStore.subscribe(
             (state) => state.lastServerState,
             (serverState) => {
-                if (!serverState || !rigidBodyRef.current) return;
+                const result = handleReconciliation(netState.current, serverState, rigidBodyRef);
 
-                // Find the history entry for this tick
-                const historyEntry = inputHistory.current.find((e) => e.tick === serverState.tick);
-                if (!historyEntry) return;
-
-                const {pos: sPos, vel: sVel} = serverState;
-
-                // Guard against NaN/Infinity in server state to prevent corrupting
-                // the physics body and crashing PositionalAudio panners (non-finite
-                // AudioParam values in updateMatrixWorld).
-                const posValid = sPos && sPos.length === 3 && sPos.every((v) => Number.isFinite(v));
-                const velValid = sVel && sVel.length === 3 && sVel.every((v) => Number.isFinite(v));
-
-                if (!posValid) {
-                    debugWarn(
-                        `[Reconciliation] Ignoring non-finite server position at tick ${serverState.tick}:`,
-                        sPos
-                    );
-                    return;
-                }
-
-                const pos = historyEntry.pos;
-                const diff = Math.sqrt(Math.pow(pos.x - sPos[0], 2) + Math.pow(pos.z - sPos[2], 2));
-
-                // Increase threshold to 0.3m to account for 30Hz server + network jitter + physics divergence
-                // 0.15m was too tight for 33ms tick interval + variable client frame rate
-                if (diff > 0.3) {
-                    debugLog(
-                        "multiplayer",
-                        `Desync detected at tick ${serverState.tick}! Diff: ${diff.toFixed(2)}m. Snapping...`
-                    );
-
+                if (result.shouldSnap) {
                     // Increment desync counter for LatencyGraph
                     useGameStore.getState().incrementDesyncCount();
+                    debugLog("multiplayer", `Desync detected at tick ${serverState.tick}. Snapping...`);
 
-                    // Authoritative Snap — fully submit to server state
-                    // Set both position AND velocity so the next physics calculation
-                    // starts from the server's authoritative state, not a client-predicted one.
-                    rigidBodyRef.current.setTranslation(
-                        {
-                            x: sPos[0],
-                            y: sPos[1],
-                            z: sPos[2],
-                        },
-                        true
-                    );
-
-                    // Also update the history entry with the server's authoritative position
-                    // so future comparisons use the server's state as the baseline
-                    historyEntry.pos = {
-                        x: sPos[0],
-                        y: sPos[1],
-                        z: sPos[2],
-                    };
-
-                    if (velValid) {
-                        rigidBodyRef.current.setLinvel(
-                            {
-                                x: Number.isFinite(sVel[0]) ? sVel[0] : 0,
-                                y: Number.isFinite(sVel[1]) ? sVel[1] : 0,
-                                z: Number.isFinite(sVel[2]) ? sVel[2] : 0,
-                            },
-                            true
-                        );
+                    // Apply authoritative snap
+                    if (result.correctedPos && rigidBodyRef.current) {
+                        rigidBodyRef.current.setTranslation(result.correctedPos, true);
+                    }
+                    if (result.correctedVel && rigidBodyRef.current) {
+                        rigidBodyRef.current.setLinvel(result.correctedVel, true);
                     }
 
-                    // RE-APPLY UNACKNOWLEDGED INPUTS (client-side prediction)
-                    // After snapping to server state, re-simulate only inputs the server
-                    // hasn't processed yet. These are applied on top of the server's
-                    // authoritative state so the client catches up without overriding
-                    // the server's position/velocity calculation.
-                    const unacknowledged = Array.from(sentInputs.current.entries())
-                    .filter(([, entry]) => entry.tick > serverState.tick)
-                    .sort((a, b) => a[1].tick - b[1].tick)
-                    .map(([, entry]) => entry);
+                    // Re-apply unacknowledged inputs (client-side prediction)
+                    if (result.unacknowledgedInputs) {
+                        result.unacknowledgedInputs.forEach((entry) => {
+                            const {input, camRot} = entry;
+                            const {w, a, s, d, walk} = input;
 
-                    unacknowledged.forEach((entry) => {
-                        const {input, camRot} = entry;
-                        const {w, a, s, d, walk} = input;
+                            const moveInput = {
+                                w: w ? 1 : 0,
+                                a: a ? 1 : 0,
+                                s: s ? 1 : 0,
+                                d: d ? 1 : 0,
+                                mobileInputX: 0,
+                                mobileInputY: 0,
+                                gpAxesLx: 0,
+                                gpAxesLy: 0,
+                            };
+                            const speed = walk ? getWalkSpeed() : getSprintSpeed();
+                            const {vx: moveX, vz: moveZ} = computeVelocity(moveInput, camRot, speed);
 
-                        // Use shared characterControl computeVelocity for re-application of inputs
-                        const moveInput = {
-                            w: w ? 1 : 0,
-                            a: a ? 1 : 0,
-                            s: s ? 1 : 0,
-                            d: d ? 1 : 0,
-                            mobileInputX: 0,
-                            mobileInputY: 0,
-                            gpAxesLx: 0,
-                            gpAxesLy: 0,
-                        };
-                        const speed = walk ? getWalkSpeed() : getSprintSpeed();
-                        const {vx: moveX, vz: moveZ} = computeVelocity(moveInput, camRot, speed);
-
-                        if (moveX !== 0 || moveZ !== 0) {
-                            // Apply input velocity on top of server velocity, preserving Y
-                            const currentVel = rigidBodyRef.current.linvel();
-                            const safeMoveX = Number.isFinite(moveX) ? moveX : 0;
-                            const safeMoveZ = Number.isFinite(moveZ) ? moveZ : 0;
-                            const safeY = Number.isFinite(currentVel.y) ? currentVel.y : 0;
-                            rigidBodyRef.current.setLinvel({x: safeMoveX, y: safeY, z: safeMoveZ}, true);
-                        }
-                    });
-
-                    // Remove the extra damping step — the server's Rapier simulation
-                    // already applies damping. Applying it again on the client causes
-                    // desync between client and server velocity calculations.
-                }
-
-                // Also reconcile velocity drift (prevents gradual yank)
-                if (velValid && rigidBodyRef.current) {
-                    const clientVel = rigidBodyRef.current.linvel();
-                    const velDiff = Math.sqrt(Math.pow(clientVel.x - sVel[0], 2) + Math.pow(clientVel.z - sVel[2], 2));
-                    if (velDiff > 5) {
-                        // Significant velocity mismatch
-                        debugLog("multiplayer", `Velocity drift: ${velDiff.toFixed(2)}. Correcting...`);
-                        rigidBodyRef.current.setLinvel(
-                            {
-                                x: Number.isFinite(sVel[0]) ? sVel[0] : 0,
-                                y: Number.isFinite(sVel[1]) ? sVel[1] : 0,
-                                z: Number.isFinite(sVel[2]) ? sVel[2] : 0,
-                            },
-                            true
-                        );
-                    }
-                }
-
-                // Cleanup old history
-                inputHistory.current = inputHistory.current.filter((e) => e.tick > serverState.tick);
-
-                // Cleanup acknowledged sentInputs — remove entries whose sequenceId the
-                // server has confirmed via lastProcessedSeq (Phase 04).
-                const lastSeq = serverState.lastProcessedSeq;
-                if (lastSeq !== undefined) {
-                    for (const [seqId] of sentInputs.current.entries()) {
-                        if (seqId <= lastSeq) {
-                            sentInputs.current.delete(seqId);
-                        }
+                            if (moveX !== 0 || moveZ !== 0) {
+                                const currentVel = rigidBodyRef.current.linvel();
+                                const safeMoveX = Number.isFinite(moveX) ? moveX : 0;
+                                const safeMoveZ = Number.isFinite(moveZ) ? moveZ : 0;
+                                const safeY = Number.isFinite(currentVel.y) ? currentVel.y : 0;
+                                rigidBodyRef.current.setLinvel({x: safeMoveX, y: safeY, z: safeMoveZ}, true);
+                            }
+                        });
                     }
                 }
             }
         );
         return unsubscribe;
     }, []);
+
+    // --- REUSABLE HOOK RESULTS (initialized for initial render before useFrame runs) ---
+    // useDashController is called inside useFrame, which doesn't execute on initial mount
+    // before the first render. Initialize dashResult with default values here so the
+    // JSX referencing dashResult.isDashingVisual doesn't throw ReferenceError.
+    const dashResultDefault = {
+        isDashing: false,
+        isDashingVisual: false,
+        dashCooldown: 0,
+        prevDashInput: false,
+        dashDir: {x: 0, y: 0, z: 0},
+        dashStartPos: {x: 0, y: 0, z: 0},
+        dashSoundRef: null,
+        dashFadeRef: false,
+        activateDash: false,
+        targetRotationY: null,
+        finalX: 0,
+        finalZ: 0,
+    };
+    let dashResult = dashResultDefault;
+
+    // --- JUMP PHASE INITIALIZATION ---
+    // useJumpController is called inside useFrame, which doesn't execute on initial mount
+    // before the first render. Initialize jumpPhase with default value here so the
+    // JSX referencing jumpPhase doesn't throw ReferenceError.
+    const jumpPhaseDefault = "none";
+    let jumpPhase = jumpPhaseDefault;
+
+    // --- PLAYER MODEL STATE INITIALIZATION ---
+    // These variables are referenced in JSX for <PlayerModel> mounting but are only
+    // updated inside useFrame. Initialize them here so the initial render doesn't
+    // throw ReferenceError.
+    const isMovingDefault = false;
+    let isMoving = isMovingDefault;
+
+    const moveDirDefault = "for";
+    let moveDir = moveDirDefault;
+
+    const isWalkingDefault = false;
+    let isWalking = isWalkingDefault;
+
+    const jumpTransitionIdDefault = 0;
+    let jumpTransitionId = jumpTransitionIdDefault;
+
+    const jumpCountDefault = 0;
+    let jumpCount = jumpCountDefault;
+
+    const isDashingVisualDefault = false;
+    let isDashingVisual = isDashingVisualDefault;
+
+    const isSlidingDefault = false;
+    let isSliding = isSlidingDefault;
 
     // --- REFS / TIMERS ---
     // P1-#9: caps how many frames a teleport may keep re-applying (see useFrame).
@@ -351,6 +303,8 @@ export default function PlayerController({sendUpdate, rigidBodyRef: sharedBodyRe
     const isSlidingRef = useRef(false); // Mirror isSliding state for collision handler (avoids stale closure)
     const dashSoundRef = useRef(null); // Reference to fade dash sound
     const dashFadeRef = useRef(false); // True while dash sound is fading out
+    const dashDir = useRef(new THREE.Vector3());
+    const dashStartPos = useRef(new THREE.Vector3());
 
     // Slide state (managed by useSlideController hook)
     const slideState = useRef({
@@ -403,49 +357,39 @@ export default function PlayerController({sendUpdate, rigidBodyRef: sharedBodyRe
         .catch((err) => debugError("PlayerController failed to load animations.json", err));
     }, [animConfig, setPlayerAnimations]); // Lock animation states during jump phase
 
-    // Camera & Zoom State
-    const rotationY = useRef(0);
-    const rotationX = useRef(0);
-    const zoomDistance = useRef(12); // Default zoom
-
-    // Smoothed camera state to prevent clipping via lerp corners
-    const smoothRotY = useRef(Math.PI);
-    const smoothRotX = useRef(0);
-    const smoothZoom = useRef(12);
-
+    // Camera state — owned by CameraController (pure function, no React)
+    const cameraState = useRef(createInitialCameraState());
     const lastPinchDist = useRef(0);
 
-    // Touch zoom management
-    const DEFAULT_ZOOM = 12;
-    const intendedZoom = useRef(12); // What the user actually wants (pre-collision)
-    const lastPinchTime = useRef(0); // Timestamp of last pinch/scroll for auto-return
-    const isTouchDevice = useRef("ontouchstart" in window || navigator.maxTouchPoints > 0);
-
+    // Mouse/touch input handlers — delegate to CameraController.updateCameraInput
     useEffect(() => {
         if (gameState !== "PLAYING") return;
 
         const onMouseMove = (e) => {
             if (document.pointerLockElement) {
-                rotationY.current -= e.movementX * 0.002;
-                rotationX.current -= e.movementY * 0.002;
-                rotationX.current = Math.max(-Math.PI / 3, Math.min(Math.PI / 4, rotationX.current));
+                updateCameraInput(cameraState.current, {
+                    rotationY: -e.movementX * 0.002,
+                    rotationX: -e.movementY * 0.002,
+                });
             }
         };
 
         const onWheel = (e) => {
-            zoomDistance.current = Math.max(2, Math.min(25, zoomDistance.current + e.deltaY * 0.01));
-            intendedZoom.current = zoomDistance.current;
-            lastPinchTime.current = Date.now();
+            updateCameraInput(cameraState.current, {
+                zoomDelta: e.deltaY * 0.01,
+            });
         };
 
-        // Pinch-to-zoom only (camera joystick handles rotation via store)
         const onTouchStart = (e) => {
             if (e.touches.length === 2) {
-                lastPinchDist.current = Math.hypot(
+                const dist = Math.hypot(
                     e.touches[0].clientX - e.touches[1].clientX,
                     e.touches[0].clientY - e.touches[1].clientY
                 );
-                lastPinchTime.current = Date.now();
+                updateCameraInput(cameraState.current, {
+                    pinchDelta: 0,
+                    isTouchDevice: true,
+                });
             }
         };
 
@@ -456,10 +400,10 @@ export default function PlayerController({sendUpdate, rigidBodyRef: sharedBodyRe
                     e.touches[0].clientY - e.touches[1].clientY
                 );
                 const delta = (lastPinchDist.current - dist) * 0.05;
-                zoomDistance.current = Math.max(2, Math.min(25, zoomDistance.current + delta));
-                intendedZoom.current = zoomDistance.current;
+                updateCameraInput(cameraState.current, {
+                    pinchDelta: delta,
+                });
                 lastPinchDist.current = dist;
-                lastPinchTime.current = Date.now();
             }
         };
 
@@ -646,7 +590,9 @@ export default function PlayerController({sendUpdate, rigidBodyRef: sharedBodyRe
     //logs useFrame time to console
     //console.time("useFrame");
     useFrame((state, delta) => {
-        if (gameState !== "PLAYING" || !rigidBodyRef.current || !playerGroupRef.current) {
+        // Allow camera to update in both PLAYING and PAUSED states
+        const isActive = gameState === "PLAYING" || gameState === "PAUSED";
+        if (!isActive || !rigidBodyRef.current || !playerGroupRef.current) {
             // Publish the player's world position even when the match isn't live. Power-up
             // pickup is distance-based against this value, so if it stays stale while the
             // menu camera orbits, coins spawned before START can never be collected.
@@ -674,16 +620,17 @@ export default function PlayerController({sendUpdate, rigidBodyRef: sharedBodyRe
                 } catch {}
             } else {
                 // Pause: open menu, mute sound, exit pointer lock
-                useGameStore.getState().setGameState("MENU");
+                useGameStore.getState().setGameState("PAUSED");
                 useGameStore.getState().setMasterVolume(0.0);
                 if (document.pointerLockElement) document.exitPointerLock();
             }
         }
         // Gamepad right stick look (retains mouse)
         if (gp && (Math.abs(gp.axes.rx) > 0.15 || gp.axes.rtPressed || Math.abs(gp.axes.rt) > 0.15)) {
-            rotationX.current -= gp.axes.rx * 0.05; // up/down
-            rotationY.current -= (gp.axes.rt || 0) * 0.05; // left/right via rt
-            rotationX.current = Math.max(-Math.PI / 3, Math.min(Math.PI / 4, rotationX.current));
+            updateCameraInput(cameraState.current, {
+                rotationX: -gp.axes.rx * 0.05,
+                rotationY: -(gp.axes.rt || 0) * 0.05,
+            });
         }
         if (gp) {
             const active =
@@ -828,8 +775,7 @@ export default function PlayerController({sendUpdate, rigidBodyRef: sharedBodyRe
             rigidBodyRef.current.setTranslation({x: 0, y: 103, z: 0}, true);
             rigidBodyRef.current.setLinvel({x: 0, y: 0, z: 0}, true);
             rigidBodyRef.current.setAngvel({x: 0, y: 0, z: 0}, true);
-            rotationY.current = 0;
-            smoothRotY.current = 0;
+            cameraState.current.smoothRotY = 0;
             targetRotationY.current = 0;
             if (playerGroupRef.current) {
                 playerGroupRef.current.rotation.y = 0;
@@ -849,8 +795,7 @@ export default function PlayerController({sendUpdate, rigidBodyRef: sharedBodyRe
         if (playerPos.y < -250) {
             rigidBodyRef.current.setTranslation({x: 0, y: 103, z: 0}, true);
             rigidBodyRef.current.setLinvel({x: 0, y: 0, z: 0}, true);
-            rotationY.current = 0;
-            smoothRotY.current = 0;
+            cameraState.current.smoothRotY = 0;
             targetRotationY.current = 0;
 
             if (playerGroupRef.current) {
@@ -869,7 +814,7 @@ export default function PlayerController({sendUpdate, rigidBodyRef: sharedBodyRe
         const simPaused = !SIM_RUNNING_STATES.has(liveState);
         if (simPaused) {
             // Silence movement loops so PAUSED doesn't keep panning 3D audio.
-            stopLoopSound(slideSoundRef);
+            stopLoopSound(slideState.current.slideSoundRef);
             return;
         }
         // Input Aggregation (Keyboard + Mobile) — locked during dash.
@@ -911,7 +856,8 @@ export default function PlayerController({sendUpdate, rigidBodyRef: sharedBodyRe
         }
         const dashInput = !!(keys.dash || mobileInput.dash || (gp && gp.buttons[1] && gp.buttons[1].pressed));
 
-        // Use dash controller hook
+        // Use dash controller hook — state is owned by the hook, we use returns directly
+        // dashResult is initialized with dashResultDefault above; useFrame updates it each frame
         const dashResult = useDashController({
             dashInput,
             prevDashInput: prevDashInput.current,
@@ -928,7 +874,7 @@ export default function PlayerController({sendUpdate, rigidBodyRef: sharedBodyRe
             audioFlag,
         });
 
-        // Update refs from hook
+        // Sync hook results into our initialized variable so JSX always has a defined value
         isDashing.current = dashResult.isDashing;
         dashCooldown.current = dashResult.dashCooldown;
         prevDashInput.current = dashResult.prevDashInput;
@@ -937,9 +883,9 @@ export default function PlayerController({sendUpdate, rigidBodyRef: sharedBodyRe
         dashSoundRef.current = dashResult.dashSoundRef;
         dashFadeRef.current = dashResult.dashFadeRef;
 
-        // Update visual state
+        // Update visual state from hook return
         if (dashResult.isDashingVisual !== isDashingVisual) {
-            setIsDashingVisual(dashResult.isDashingVisual);
+            isDashingVisual = dashResult.isDashingVisual;
         }
 
         // Apply visual rotation lock during dash
@@ -1060,7 +1006,7 @@ export default function PlayerController({sendUpdate, rigidBodyRef: sharedBodyRe
 
         // Update React state for UI
         if (slideResult.isSliding !== isSliding) {
-            setIsSliding(slideResult.isSliding);
+            isSliding = slideResult.isSliding;
         }
 
         // Mirror for collision handler
@@ -1142,17 +1088,17 @@ export default function PlayerController({sendUpdate, rigidBodyRef: sharedBodyRe
 
         // Increment jump transition ID if needed
         if (jumpResult.jumpTransitionIdIncrement) {
-            setJumpTransitionId((value) => value + 1);
+            jumpTransitionId += 1;
         }
 
         // Update jump count state from mutated state
         if (jumpResult.jumpCount !== jumpCount) {
-            setJumpCount(jumpResult.jumpCount);
+            jumpCount = jumpResult.jumpCount;
         }
 
         // Update phase state from mutated state
         if (jumpResult.jumpPhase !== jumpPhase) {
-            setJumpPhase(jumpResult.jumpPhase);
+            jumpPhase = jumpResult.jumpPhase;
         }
 
         // Sync refs for footstep callback
@@ -1193,8 +1139,8 @@ export default function PlayerController({sendUpdate, rigidBodyRef: sharedBodyRe
 
         // Sync movement direction for animations with hysteresis
         // Use actual velocity-based state, not input-based state
-        if (actualMoving !== isMoving) setIsMoving(actualMoving);
-        if (actualWalking !== isWalking) setIsWalking(actualWalking);
+        if (actualMoving !== isMoving) isMoving = actualMoving;
+        if (actualWalking !== isWalking) isWalking = actualWalking;
         // Keep ref in sync for collision handler (avoids stale closure)
         isSlidingRef.current = isSliding;
         // Propagate sliding state to physics body so TinCan can read it
@@ -1239,242 +1185,93 @@ export default function PlayerController({sendUpdate, rigidBodyRef: sharedBodyRe
             }
         }
 
-        if (currentMoveDir !== moveDir) setMoveDir(currentMoveDir);
+        if (currentMoveDir !== moveDir) moveDir = currentMoveDir;
 
-        // --- NETWORKING: BROADCAST INPUT & POSITION ---
-        // Increment tick based on 30Hz rate (33.3ms) to match server
-        netAccumulator.current = (netAccumulator.current || 0) + delta;
-        if (netAccumulator.current >= 0.0333) {
-            netTick.current = (netTick.current || 0) + 1;
-            netAccumulator.current -= 0.0333;
-
-            const currentInput = {
+        // --- NETWORKING: BROADCAST INPUT & POSITION — Delegated to NetworkBroadcaster ---
+        const networkResult = stepNetwork({
+            rigidBodyRef,
+            sendUpdate,
+            inputState: {
                 w: !!keys.forward,
                 a: !!keys.left,
                 s: !!keys.backward,
                 d: !!keys.right,
                 jump: jumpingInput,
                 walk: walkingInput,
-                slide: slidingInput,
                 dash: dashInput,
-            };
+                slide: slidingInput,
+                moving,
+                moveDir: currentMoveDir,
+                jumpPhase,
+            },
+            rotationY: cameraState.current.smoothRotY,
+            facingRot: targetRotationY.current,
+            delta,
+            netState: netState.current,
+            gameState: useGameStore.getState().game.state,
+        });
 
-            if (sendUpdate) {
-                // Send INPUT for the NEXT tick (netTick + 1). By the time the server
-                // receives this packet after network latency, it will be at tick netTick+1
-                // and can process this input at the correct tick. Sending the current tick
-                // causes one-tick desync because the server is already ahead by the time
-                // the packet arrives.
-                const sequenceId = sendUpdate({
-                    type: "input",
-                    tick: netTick.current + 1,
-                    input: currentInput,
-                    camRot: rotationY.current,
-                    facingRot: targetRotationY.current,
-                });
-
-                // Track sent input by sequenceId for reconciliation (Phase 01).
-                // The server echoes back the processed tick; we use sequenceId to match
-                // acknowledgments and re-apply any unacknowledged inputs.
-                if (sequenceId !== undefined) {
-                    sentInputs.current.set(sequenceId, {
-                        tick: netTick.current + 1,
-                        pos: {
-                            x: rigidBodyRef.current.translation().x,
-                            y: rigidBodyRef.current.translation().y,
-                            z: rigidBodyRef.current.translation().z,
-                        },
-                        input: currentInput,
-                        camRot: rotationY.current,
-                        facingRot: targetRotationY.current,
-                    });
-                }
-
-                // 2. Send LEGACY POSITION (Phase 1/2 Bridge)
-                const pos = rigidBodyRef.current.translation();
-
-                if (netTick.current % 2 === 0) {
-                    sendUpdate({
-                        pos: [pos.x, pos.y, pos.z],
-                        rot: rotationY.current,
-                        facingRot: targetRotationY.current,
-                        anim: {
-                            mv: moving,
-                            dir: currentMoveDir,
-                            jp: jumpPhase,
-                            spr: !walkingInput,
-                        },
-                    });
-                }
-
-                // 3. Record History for Reconciliation
-                // Record with netTick.current + 1 to match the tick we sent to the server,
-                // so reconciliation can find this entry when serverState.tick matches.
-                inputHistory.current.push({
-                    tick: netTick.current + 1,
-                    pos: {x: pos.x, y: pos.y, z: pos.z},
-                    input: currentInput,
-                    camRot: rotationY.current,
-                    facingRot: targetRotationY.current,
-                });
-
-                // Keep history buffer manageable (2 seconds @ 60fps = 120 entries)
-                if (inputHistory.current.length > 120) {
-                    inputHistory.current.shift();
-                }
-            }
-        }
+        // Update netTick from NetworkBroadcaster state
+        netTick.current = netState.current.netTick;
 
         // ----------------------------------------------------
-        // OPTIMIZED 3RD PERSON CAMERA LOGIC (Rubber-banding & Raycast)
+        // CAMERA LOGIC — Delegated to CameraController (pure function)
         // ----------------------------------------------------
 
         // Apply camera joystick input from store (touch devices)
         const camInput = useGameStore.getState().cameraInput;
         if (camInput.x !== 0 || camInput.y !== 0) {
-            rotationY.current += camInput.x;
-            rotationX.current += camInput.y;
-            rotationX.current = Math.max(-Math.PI / 3, Math.min(Math.PI / 4, rotationX.current));
+            updateCameraInput(cameraState.current, {
+                rotationY: camInput.x,
+                rotationX: camInput.y,
+            });
             // Reset after applying so it doesn't compound
             useGameStore.getState().setCameraInput({x: 0, y: 0});
         }
 
-        // 1. Smooth the raw inputs
-        const rawRotY = isNaN(rotationY.current) ? 0 : rotationY.current;
-        const rawRotX = isNaN(rotationX.current) ? 0 : rotationX.current;
-        const rawZoom = isNaN(zoomDistance.current) ? 12 : zoomDistance.current;
+        // Delegate all camera math to CameraController.stepCamera
+        const cameraResult = stepCamera({
+            playerPos: {x: playerPos.x, y: playerPos.y, z: playerPos.z},
+            rotationY: cameraState.current.smoothRotY,
+            rotationX: cameraState.current.smoothRotX,
+            delta,
+            cameraState: cameraState.current,
+            castShape: {
+                createShape: (radius) => new rapier.Ball(radius),
+                cast: (origin, rot, vel, shape, maxToi, excludeBody) =>
+                    world.castShape(
+                        origin,
+                        rot,
+                        vel,
+                        shape,
+                        1.0,
+                        maxToi,
+                        false,
+                        null,
+                        0x00010001,
+                        null,
+                        excludeBody || rigidBodyRef.current
+                    ),
+                castRay: (ray, maxToi, excludeBody) =>
+                    world.castRay(ray, maxToi, false, null, 0x00010001, null, excludeBody || rigidBodyRef.current),
+                excludeRigidBody: rigidBodyRef.current,
+            },
+        });
 
-        smoothRotY.current = THREE.MathUtils.damp(smoothRotY.current, rawRotY, 20, delta);
-        smoothRotX.current = THREE.MathUtils.damp(smoothRotX.current, rawRotX, 20, delta);
-        smoothZoom.current = THREE.MathUtils.damp(smoothZoom.current, rawZoom, 15, delta); // Expected zoom
-
-        // 2. Determine camera direction vector
-        // P1-#12: reuse scratch vectors instead of allocating 3 per frame.
-        const cameraOffset = scratchCamOffset.set(0, 0, 1);
-        cameraOffset.applyAxisAngle(rightAxis, smoothRotX.current);
-        cameraOffset.applyAxisAngle(upAxis, smoothRotY.current);
-        rayDirection.copy(cameraOffset).normalize();
-
-        // 3. Define the Ray Origin (Target Point) with smoothing
-        // We smooth the anchor point to give a "cinematic" follow feel to the camera's orbit center.
-        if (!camera.userData.smoothedTarget) camera.userData.smoothedTarget = new THREE.Vector3().copy(playerPos);
-        const targetYOffset = 1;
-        const currentTarget = scratchTarget.set(playerPos.x, playerPos.y + targetYOffset, playerPos.z);
-
-        camera.userData.smoothedTarget.lerp(currentTarget, 1 - Math.exp(-15 * delta));
-        const rayOrigin = camera.userData.smoothedTarget;
-
-        // 4. ShapeCast — sweep from PLAYER CENTER with a fixed ball.
-        // The collision is always centered on the player, symmetric in all directions.
-        // The shoulder offset only affects the final camera position, NOT the sweep.
-        // This ensures collision sensitivity is the same regardless of pan direction.
-        let maxSafeDist = smoothZoom.current;
-
-        try {
-            const sweepRadius = 0.5;
-            if (!camera.userData._cameraShape || camera.userData._sweepRadius !== sweepRadius) {
-                camera.userData._cameraShape = new rapier.Ball(sweepRadius);
-                camera.userData._sweepRadius = sweepRadius;
-            }
-
-            const shapeRotation = {w: 1.0, x: 0.0, y: 0.0, z: 0.0};
-            const shapeVelocity = {x: rayDirection.x, y: rayDirection.y, z: rayDirection.z};
-            const collisionOrigin = {x: playerPos.x, y: playerPos.y + targetYOffset, z: playerPos.z};
-
-            // castShape(shapePos, shapeRot, shapeVel, shape, targetDistance, maxToi, stopAtPenetration, filterFlags, filterGroups, filterExcludeCollider, filterExcludeRigidBody)
-            const hit = world.castShape(
-                collisionOrigin,
-                shapeRotation,
-                shapeVelocity,
-                camera.userData._cameraShape,
-                1.0, // targetDistance (0 = detect all hits)
-                smoothZoom.current, // maxToi (max sweep distance)
-                false, // stopAtPenetration (false = only detect obstacles the sweep REACHES, not overlaps)
-                null, // filterFlags
-                0x00010001, // filterGroups
-                null, // filterExcludeCollider
-                rigidBodyRef.current // filterExcludeRigidBody (player body)
-            );
-
-            if (hit) {
-                const toi = hit.toi ?? hit.time_of_impact;
-                if (typeof toi === "number" && isFinite(toi)) {
-                    maxSafeDist = toi;
-                }
-            }
-        } catch (e) {
-            // Fallback: single ray from player center
-            debugWarn("[Camera] castShape error:", e.message);
-            const fbOrigin = {x: playerPos.x, y: playerPos.y + targetYOffset, z: playerPos.z};
-            const ray = new rapier.Ray(fbOrigin, rayDirection);
-            const backupHit = world.castRay(
-                ray,
-                smoothZoom.current,
-                false,
-                null,
-                0x00010001,
-                null,
-                rigidBodyRef.current
-            );
-            if (backupHit) maxSafeDist = Math.max(0.5, backupHit.toi - 0.5);
-        }
-        // Hard clamp to ensure the camera doesn't flip through the target
-        maxSafeDist = Math.max(0.1, maxSafeDist);
-
-        // 5. Rubber-band interpolation of the ACTUAL zoom distance
-        if (camera.userData.currentZoom === undefined || isNaN(camera.userData.currentZoom)) {
-            camera.userData.currentZoom = DEFAULT_ZOOM;
-        }
-
-        // Touch auto-return: after 3s of no pinch/scroll on touch devices, drift back to default
-        if (isTouchDevice.current && Date.now() - lastPinchTime.current > 3000) {
-            intendedZoom.current = THREE.MathUtils.damp(intendedZoom.current, DEFAULT_ZOOM, 2, delta);
-            zoomDistance.current = intendedZoom.current;
-        }
-
-        if (camera.userData.currentZoom > maxSafeDist) {
-            // Collision detected — ease inward gradually to avoid the "jump" effect
-            camera.userData.currentZoom = THREE.MathUtils.damp(camera.userData.currentZoom, maxSafeDist, 10, delta);
-        } else {
-            // Path is clear — recover toward intended zoom (what the user set)
-            camera.userData.currentZoom = THREE.MathUtils.damp(
-                camera.userData.currentZoom,
-                intendedZoom.current,
-                12,
-                delta
-            );
-            // Also clamp to maxSafeDist so we never go through geometry
-            camera.userData.currentZoom = Math.min(camera.userData.currentZoom, maxSafeDist);
-        }
-
-        // Prevent NaN corruption
-        if (isNaN(camera.userData.currentZoom) || !isFinite(camera.userData.currentZoom)) {
-            camera.userData.currentZoom = DEFAULT_ZOOM;
-        }
-
-        // 6. Calculate absolute camera coordinates
-        camPos.copy(rayOrigin).addScaledVector(rayDirection, camera.userData.currentZoom);
-
-        // Final Validation & Fluid Application
-        if (!isNaN(camPos.x) && !isNaN(camPos.y) && !isNaN(camPos.z)) {
-            // Direct assignment instead of lerp!
-            // Lerping position cuts corners into geometry, causing the camera to clip through walls and floors.
-            camera.position.copy(camPos);
+        // Apply camera position from CameraController result
+        if (!isNaN(cameraResult.cameraPos.x) && !isNaN(cameraResult.cameraPos.y) && !isNaN(cameraResult.cameraPos.z)) {
+            camera.position.copy(cameraResult.cameraPos);
 
             // Hide player model if camera is squished against the wall
             if (playerGroupRef.current) {
-                playerGroupRef.current.visible = camera.userData.currentZoom > 1.2;
+                playerGroupRef.current.visible = cameraResult.playerVisible;
             }
         }
 
         // Look past the shoulder into the distance so the crosshair points at the world
-        const lookDistance = 100;
-        // Rotate the look direction 5° to the right (Y-axis) for an over-the-shoulder feel.
-        // This shifts the VIEW right without moving the camera position, keeping collision perfectly centered.
-        // P1-#12: reuse scratch vectors instead of allocating 3 per frame.
-        const lookDir = scratchLookDir.copy(rayDirection).applyAxisAngle(upAxis, -10 * (Math.PI / 180));
-        const lookTarget = scratchLookTarget.copy(rayOrigin).addScaledVector(lookDir, -lookDistance);
-        camera.lookAt(lookTarget);
+        // Use lookTarget from CameraController (computed from smoothedTarget = player position)
+        // NOT from cameraPos (which would orbit around world origin)
+        camera.lookAt(cameraResult.lookTarget);
 
         // Track World Velocity for Newtonian Prediction
         const currentVel = rigidBodyRef.current.linvel();
@@ -1523,9 +1320,7 @@ export default function PlayerController({sendUpdate, rigidBodyRef: sharedBodyRe
             const isTinCan = other.userData?.type === "tinCan";
             if (!isPlayer && !isBot && !isTinCan) return;
 
-            // Snapshot the WASM refs ONCE into plain numbers. Holding live proxies
-            // across playPositional/applyImpulse re-enters the Rapier JS wrapper and
-            // trips "recursive use ... unsafe aliasing in rust".
+            // Snapshot the WASM refs ONCE into plain numbers.
             let attackerSnap, victimSnap, attackerVelSnap;
             try {
                 const a = rigidBodyRef.current.translation();
@@ -1539,246 +1334,111 @@ export default function PlayerController({sendUpdate, rigidBodyRef: sharedBodyRe
                 return;
             }
 
-            // Avoid duplicate ripple triggers for the same object within a short window.
-            // TinCan collisions are excluded — TinCanPhysics has its own cooldown,
-            // and the 2s window here would block rapid re-impacts during sliding.
-            if (!isTinCan) {
-                const uniqueId = other.userData?.id ?? `tinCan_${e.contactPoint?.x}`;
-                if (impactTracker.current.has(uniqueId)) return;
-                impactTracker.current.add(uniqueId);
-                // Clean up the id after a brief window so future collisions can be detected again
-                setTimeout(() => impactTracker.current.delete(uniqueId), 2000);
-            }
+            // Delegate slide impact resolution to CollisionHandler (pure function)
+            const collisionResult = handleCollisionShared({
+                event: e,
+                attacker: {
+                    id: "local",
+                    body: rigidBodyRef.current,
+                    sliding: slideState.current.isSliding,
+                    velocity: worldVelocityRef.current,
+                    powerUp,
+                    playerGroupRef,
+                    slideStateRef: slideState.current,
+                },
+                victim: {
+                    id: other.userData?.id,
+                    body: other,
+                    sliding: other.userData?.isSliding,
+                    velocity: attackerVelSnap,
+                    isBot,
+                    isTinCan,
+                    playerGroupRef: null,
+                    rigidBodyRef: {current: other},
+                },
+                world,
+                soundManager,
+                triggerRipple,
+                triggerSlideImpact,
+                addShockwave,
+                sendUpdate,
+                PLAYER_BASELINE,
+                getPowerUpEffect,
+                applyBotKnockback,
+                damageBot,
+                impactTracker: impactTracker.current,
+            });
 
-            if (isTinCan && slideState.current.isSliding) {
-                // Volume scales with player speed and powerup impact multiplier
-                const playerSpeed = Math.hypot(worldVelocityRef.current.x, worldVelocityRef.current.z);
+            // Bot-specific routing stays in PlayerController (not in CollisionHandler)
+            if (isBot && collisionResult.victimKnockback && slideState.current.isSliding) {
                 const slidePowerUp = useGameStore.getState().powerUp;
                 const hasSlidePowerUp = slidePowerUp?.category === "slide";
                 const blastPowerMultiplier = hasSlidePowerUp
                     ? getPowerUpEffect("slide", slidePowerUp.rarity, "blastPowerMultiplier")
                     : 1;
-                const hitVol = Math.min(Math.max(playerSpeed / 80, 0.1) * blastPowerMultiplier, 2);
-                soundManager.playPositional("metal-hit", playerGroupRef.current, hitVol, 10, 1.0, 50, false);
-                debugLog(
-                    "sound",
-                    `metal-hit slide speed(${playerSpeed})/80 * blastPowerMultiplier(${blastPowerMultiplier}) = hitVol(${hitVol}) `
-                );
-            }
+                const BLAST_POWER = PLAYER_BASELINE.knockback.baseBlastPower * blastPowerMultiplier;
 
-            // Only react to sliding attacks (not when we are the victim)
-            if (slideState.current.isSliding) {
-                debugLog(
-                    "impact",
-                    "🛠️ LOCAL COLLISION: sliding:",
-                    slideState.current.isSliding,
-                    "target:",
-                    other.userData?.id
-                );
-                debugLog("impact", "💥 Slide IMPACT! Launching Victim...");
-
-                // --- SLIDE TERMINATION ON IMPACT ---
-                // When a sliding player collides with an obstacle that impacts their
-                // velocity, end the slide immediately (animation + sound).
-                // A simple clip off the side won't trigger this — only real impacts.
-                if (slideState.current.isSliding && slideState.current.slideSoundRef) {
-                    slideState.current.isSliding = false;
-                    slideState.current.slideFadeRef = true;
-                    setIsSliding(false);
-                }
-
-                // 1. PHYSICAL KICK (Newtonian Interaction)
-                // We apply an impulse to the other body locally on our screen
-                // so they fly away instantly without waiting for the network.
-                // Use the snapshots taken at the top (never re-read live WASM proxies).
-                const attackerPos = attackerSnap;
-                const victimPos = victimSnap;
-                const dvx = victimPos.x - attackerPos.x;
-                const dvz = victimPos.z - attackerPos.z;
-                const dLen = Math.hypot(dvx, dvz);
-                if (!Number.isFinite(dLen) || dLen < 1e-4) return;
-                const hitDir = new THREE.Vector3(dvx / dLen, 0, dvz / dLen);
-
-                const slidePowerUp = useGameStore.getState().powerUp;
-                const hasSpeedPowerUp = slidePowerUp?.category === "speed";
-                const hasSlidePowerUp = slidePowerUp?.category === "slide";
-
-                const blastPowerMultiplier = hasSlidePowerUp
-                    ? getPowerUpEffect("slide", slidePowerUp.rarity, "blastPowerMultiplier")
-                    : 1;
-                const knockbackReduction = hasSpeedPowerUp
-                    ? getPowerUpEffect("speed", slidePowerUp.rarity, "knockbackReduction")
-                    : 1;
-
-                const slideMultiplier = blastPowerMultiplier * knockbackReduction;
-                const BLAST_POWER = PLAYER_BASELINE.knockback.baseBlastPower * slideMultiplier;
-                const UPWARD_POP = hasSpeedPowerUp
-                    ? PLAYER_BASELINE.knockback.speedUpwardPop
-                    : PLAYER_BASELINE.knockback.baseUpwardPop;
-                debugLog("collision", "🚀 BLASTING Victim with Force:", BLAST_POWER, "Up:", UPWARD_POP);
-
-                // Visual effects at the contact point (shared by both bot and human victims)
-                const contactPoint = e.contactPoint;
-                // Fallback to player position if contactPoint is not available from Rapier
-                const shockwavePos = contactPoint
-                    ? [contactPoint.x, contactPoint.y, contactPoint.z]
-                    : [attackerPos.x, attackerPos.y, attackerPos.z];
-                const currentPowerUp = useGameStore.getState().powerUp;
-                const shockwaveIntensity = getActionIntensity("slideImpact", currentPowerUp?.rarity || "none");
-
-                if (isBot) {
-                    // Bots are kinematic (their position is driven by BotPlayer, not physics),
-                    // so `applyImpulse` would have no visible effect. Route the impact through
-                    // the bot registry so the bot takes damage + kinematic knockback like it
-                    // would from another bot, and log the impact the same way the human-vs-human
-                    // path does.
-                    //
-                    // Newtonian resolution: only blast the bot if WE are the aggressor — i.e.
-                    // our velocity is driving into it (position + direction + speed). If the bot
-                    // is the one sliding into us, its own slide-attack system owns our knockback,
-                    // so we must NOT also launch it here (that double-launch is the reported bug:
-                    // "player slides into a sliding bot and still gets knocked back").
-                    const botVel = getBotVelocity(other.userData.id) || {x: 0, z: 0};
-                    const bvx = Number(botVel.x ?? 0);
-                    const bvz = Number(botVel.z ?? 0);
-                    const impact = resolveImpact(
-                        {
-                            x: attackerPos.x,
-                            z: attackerPos.z,
-                            vx: worldVelocityRef.current.x,
-                            vz: worldVelocityRef.current.z,
-                        },
-                        {
-                            x: victimPos.x,
-                            z: victimPos.z,
-                            vx: Number.isFinite(bvx) ? bvx : 0,
-                            vz: Number.isFinite(bvz) ? bvz : 0,
-                        }
-                    );
-                    if (impact.aggressor === "a") {
-                        debugLog(
-                            "impact",
-                            "🤖 Slide IMPACT! Player drove into bot:",
-                            other.userData?.name,
-                            `(closing ${impact.closingSpeed.toFixed(1)} m/s)`
-                        );
-                        applyBotKnockback(other.userData.id, impact.knockDir, BLAST_POWER);
-                        damageBot(other.userData.id, BOT_COMBAT.hitDamage, "local");
-                        addShockwave(shockwavePos, shockwaveIntensity);
-                        triggerRipple();
-                        triggerSlideImpact();
-                        // Hit sound — volume scales with closing speed
-                        const hitVol = computeHitVolume(impact.closingSpeed);
-                        try {
-                            soundManager.playPositional("hit", playerGroupRef.current, hitVol, 5, 1.0, 50, false);
-                        } catch {}
-                    } else {
-                        // The bot is driving into us — defer. Its slide system applies our knockback.
-                        debugLog(
-                            "impact",
-                            "🛡️ Bot drove into player:",
-                            other.userData?.name,
-                            `(closing ${impact.closingSpeed.toFixed(1)} m/s) — deferring to the bot's impact`
-                        );
+                const botVel = getBotVelocity(other.userData.id) || {x: 0, z: 0};
+                const bvx = Number(botVel.x ?? 0);
+                const bvz = Number(botVel.z ?? 0);
+                const impact = resolveImpact(
+                    {
+                        x: attackerSnap.x,
+                        z: attackerSnap.z,
+                        vx: worldVelocityRef.current.x,
+                        vz: worldVelocityRef.current.z,
+                    },
+                    {
+                        x: victimSnap.x,
+                        z: victimSnap.z,
+                        vx: Number.isFinite(bvx) ? bvx : 0,
+                        vz: Number.isFinite(bvz) ? bvz : 0,
                     }
-                } else {
-                    // Dynamic (networked human) victims respond to a real physics impulse
-                    try {
-                        const safeBlast = Number.isFinite(BLAST_POWER) ? Math.min(Math.max(BLAST_POWER, 0), 50000) : 0;
-                        const safePop = Number.isFinite(UPWARD_POP) ? Math.min(Math.max(UPWARD_POP, -500), 500) : 0;
-                        if ([hitDir.x, hitDir.z].every(Number.isFinite)) {
-                            other.applyImpulse(
-                                {
-                                    x: hitDir.x * safeBlast,
-                                    y: safePop,
-                                    z: hitDir.z * safeBlast,
-                                },
-                                true
-                            );
-                        }
-                    } catch {}
-
-                    // All impacts use shockwave
-                    addShockwave(shockwavePos, shockwaveIntensity);
-                    debugLog("impact", "💥 Impact — shockwave triggered");
-
-                    // Hit sound — volume scales with closing speed (attacker's horizontal speed)
-                    const hitVol = computeHitVolume(Math.hypot(worldVelocityRef.current.x, worldVelocityRef.current.z));
-                    try {
-                        soundManager.playPositional("hit", playerGroupRef.current, hitVol, 5, 1.0, 50, false);
-                    } catch {}
-
-                    // Send network message for server validation
-                    if (sendUpdate) {
-                        sendUpdate({
-                            type: "impact",
-                            victimId: other.userData.id,
-                            dir: [hitDir.x, hitDir.y, hitDir.z],
-                            position: contactPoint ? [contactPoint.x, contactPoint.y, contactPoint.z] : null,
-                            slideMultiplier,
-                        });
-                    }
+                );
+                if (impact.aggressor === "a") {
+                    applyBotKnockback(other.userData.id, impact.knockDir, BLAST_POWER);
+                    damageBot(other.userData.id, BOT_COMBAT.hitDamage, "local");
                 }
             }
-            // end isSliding
-            // 2. I am the VICTIM (A sliding player hit me!)
-            else if (other.userData?.isSliding) {
-                debugLog("impact", "🛡️ Newtonian Victim-side Knockback!");
 
-                // Reuse the snapshots — do NOT call other.translation()/linvel() again
-                // (re-entering WASM mid-callback trips the aliasing guard).
+            // Victim-side knockback (when a sliding player hits us)
+            if (other.userData?.isSliding && !slideState.current.isSliding) {
                 const attackerPos = victimSnap;
                 const victimPos = attackerSnap;
                 const attackerVel = attackerVelSnap;
 
-                // Calculate Glancing Blow (Offset Vector) — guard zero-length.
                 const gvx = victimPos.x - attackerPos.x;
                 const gvz = victimPos.z - attackerPos.z;
                 const gLen = Math.hypot(gvx, gvz);
                 const glanceDir =
                     gLen > 1e-4 ? new THREE.Vector3(gvx / gLen, 0, gvz / gLen) : new THREE.Vector3(0, 0, 1);
 
-                // Blend Attacker Velocity with Glancing Blow
                 const aLen = Math.hypot(attackerVel.x, attackerVel.z);
                 const velDir =
                     aLen > 1e-4 ? new THREE.Vector3(attackerVel.x / aLen, 0, attackerVel.z / aLen) : glanceDir.clone();
 
-                const finalDir = new THREE.Vector3()
-                .copy(velDir)
-                .multiplyScalar(0.7) // 70% Forward
-                .addScaledVector(glanceDir, 0.3); // 30% Outward (Glance)
+                const finalDir = new THREE.Vector3().copy(velDir).multiplyScalar(0.7).addScaledVector(glanceDir, 0.3);
                 if (finalDir.lengthSq() < 1e-8) finalDir.copy(glanceDir);
                 finalDir.normalize();
 
-                // Scale force by player speed (min threshold so even slow hits move the can)
                 const rawMult = other.userData?.slideMultiplier || 1;
                 const slideMultiplier = Number.isFinite(rawMult) ? rawMult : 1;
-                // Calculate speed from attacker's velocity since we're the victim
                 const attackerSpeed = Math.hypot(attackerVel.x, attackerVel.z);
                 const force = Number.isFinite(attackerSpeed) ? Math.max(attackerSpeed * 800 * slideMultiplier, 25) : 25;
                 const safeForce = Math.min(force, 50000);
-                // hit.ogg slide impact — volume 1, no force multiplier
+
                 if (safeForce > 0) {
                     try {
                         soundManager.playPositional("hit", playerGroupRef.current, 1, 5, 1.0, 50, false);
                     } catch {}
                 }
-                debugLog(
-                    "impact",
-                    "🥫 Victim hit! attackerSpeed:",
-                    attackerSpeed,
-                    "multiplier:",
-                    slideMultiplier,
-                    "force:",
-                    safeForce
-                );
 
                 try {
                     if ([finalDir.x, finalDir.z].every(Number.isFinite)) {
                         rigidBodyRef.current.applyImpulse(
                             {
                                 x: finalDir.x * safeForce,
-                                y: safeForce, // slight upward pop
+                                y: safeForce,
                                 z: finalDir.z * safeForce,
                             },
                             true
@@ -1786,7 +1446,6 @@ export default function PlayerController({sendUpdate, rigidBodyRef: sharedBodyRe
                     }
                 } catch {}
 
-                // Trigger screen-space ripple displacement for the victim
                 triggerRipple();
             }
         } catch {
@@ -1834,11 +1493,11 @@ export default function PlayerController({sendUpdate, rigidBodyRef: sharedBodyRe
                 </CapsuleCollider>
 
                 <group ref={playerGroupRef} name="localPlayer" position={[0, -2.5, 0]}>
-                    {isDashingVisual ? (
+                    {dashResult.isDashingVisual ? (
                         <PlayerModel
                             isMoving={true}
                             moveDir="for"
-                            jumpPhase="none"
+                            jumpPhase={jumpPhase}
                             isSprinting={true}
                             isSliding={false}
                             hSpeed={0}
