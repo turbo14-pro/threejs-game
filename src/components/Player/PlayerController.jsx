@@ -12,16 +12,8 @@ import {damageBot, applyBotKnockback, getBotVelocity} from "./botRegistry.js";
 import {BOT_COMBAT} from "./BotAI.jsx";
 import {
     computeVelocity,
-    applyJump,
-    applyDash,
-    applySlide,
-    getGroundedState,
-    getGroundY,
-    resolveImpact,
     getWalkSpeed,
     getSprintSpeed,
-    getDashSpeed,
-    getSlideSpeed,
 } from "../../shared/characterControl.js";
 import {useDashController} from "../../shared/useDashController.js";
 import {useJumpController} from "../../shared/useJumpController.js";
@@ -65,8 +57,10 @@ const SIM_RUNNING_STATES = new Set(["PLAYING", "BATTLE", "DROP", "PREMATCH", "LO
 // rate = hSpeed / referenceSpeed, so normal speed = 1.0 and a speed power-up
 // that doubles velocity makes footsteps play 2x faster (higher pitch).
 // Clamped to [0.5, 2.0] to avoid unnatural pitch shifts.
+// Guards against NaN hSpeed to prevent AudioParam linearRampToValueAtTime errors.
 function footstepRate(hSpeed, referenceSpeed) {
-    const r = referenceSpeed > 0 ? hSpeed / referenceSpeed : 1.0;
+    const safeHSpeed = Number.isFinite(hSpeed) ? hSpeed : 0;
+    const r = referenceSpeed > 0 ? safeHSpeed / referenceSpeed : 1.0;
     return Math.max(0.5, Math.min(2.0, r));
 }
 
@@ -817,44 +811,35 @@ export default function PlayerController({sendUpdate, rigidBodyRef: sharedBodyRe
             stopLoopSound(slideState.current.slideSoundRef);
             return;
         }
-        // Input Aggregation (Keyboard + Mobile) — locked during dash.
-        // Every contributor is sanitized: undefined gamepad axes (disconnected pad),
-        // NaN mobile input, or a corrupt store value would otherwise produce NaN
-        // velocity -> NaN body -> NaN mesh -> PositionalAudio panner throws forever.
-        const finiteNum = (v) => {
-            const n = Number(v);
-            return Number.isFinite(n) ? n : 0;
-        };
-        let moveX, moveZ, walkingInput, jumpingInput, slidingInput;
+        // Input Aggregation — Delegated to usePlayerMovement (pure function)
+        const movement = usePlayerMovement({
+            keys: {
+                forward: keys.forward,
+                backward: keys.backward,
+                left: keys.left,
+                right: keys.right,
+                walk: keys.walk,
+                jump: keys.jump,
+                slide: keys.slide,
+                dash: keys.dash,
+                mobileInputX: mobileInput.x,
+                mobileInputY: mobileInput.y,
+            },
+            gamepad: gp,
+        });
+
+        // When dashing or menu open, zero out movement
+        let moveX, moveZ;
         if (isDashing.current || menuOpen) {
             moveX = 0;
             moveZ = 0;
-            walkingInput = false;
-            jumpingInput = false;
-            slidingInput = false;
         } else {
-            // Use shared characterControl computeVelocity for movement
-            const moveInput = {
-                w: keys.forward ? 1 : 0,
-                a: keys.left ? 1 : 0,
-                s: keys.backward ? 1 : 0,
-                d: keys.right ? 1 : 0,
-                mobileInputX: finiteNum(mobileInput.x),
-                mobileInputY: finiteNum(mobileInput.y),
-                gpAxesLx: gp ? finiteNum(gp.axes.lx) : 0,
-                gpAxesLy: gp ? finiteNum(gp.axes.ly) : 0,
-            };
-            // walkingInput must be determined BEFORE calling getSpeed
-            walkingInput = !!(keys.walk || mobileInput.walk || (gp && gp.buttons[6] && gp.buttons[6].pressed));
-            const speed = walkingInput ? getWalkSpeed() : getSprintSpeed();
-            // Assign to existing variables (no const/let - they're already declared above)
-            const vel = computeVelocity(moveInput, rotationY.current, speed);
+            const vel = computeVelocity(movement.moveInput, rotationY.current, movement.walkingInput ? getWalkSpeed() : getSprintSpeed());
             moveX = vel.vx;
             moveZ = vel.vz;
-            jumpingInput = !!(keys.jump || mobileInput.jump || (gp && gp.buttons[2] && gp.buttons[2].pressed));
-            slidingInput = !!(keys.slide || mobileInput.slide || (gp && gp.buttons[7] && gp.buttons[7].pressed));
         }
-        const dashInput = !!(keys.dash || mobileInput.dash || (gp && gp.buttons[1] && gp.buttons[1].pressed));
+
+        const {walkingInput, jumpingInput, slidingInput, dashInput, moving} = movement;
 
         // Use dash controller hook — state is owned by the hook, we use returns directly
         // dashResult is initialized with dashResultDefault above; useFrame updates it each frame
@@ -969,7 +954,7 @@ export default function PlayerController({sendUpdate, rigidBodyRef: sharedBodyRe
 
         // moveX/moveZ from computeVelocity are ALREADY world-space velocities (rotated by camRot).
         // Use them directly - no need to build a direction vector.
-        const moving = moveX !== 0 || moveZ !== 0;
+        // `moving` comes from usePlayerMovement above
 
         // DEBUG: Only log if we are moving or if we just stopped
         if (moving || isMoving) {
@@ -1038,8 +1023,11 @@ export default function PlayerController({sendUpdate, rigidBodyRef: sharedBodyRe
         // Tie animations to actual horizontal velocity, not input.
         // If the player is blocked by an obstacle (velocity ≈ 0), no walk/run animation plays.
         // If running but velocity is low (blocked sideways), walk animation plays instead.
-        const hSpeed = Math.sqrt(currentVelocity.x * currentVelocity.x + currentVelocity.z * currentVelocity.z);
-        hSpeedRef.current = hSpeed; // Sync for animation speed in PlayerModel
+        const hSpeed = Math.sqrt(
+            (Number.isFinite(currentVelocity.x) ? currentVelocity.x * currentVelocity.x : 0) +
+            (Number.isFinite(currentVelocity.z) ? currentVelocity.z * currentVelocity.z : 0)
+        );
+        hSpeedRef.current = Number.isFinite(hSpeed) ? hSpeed : 0; // Sync for animation speed in PlayerModel
         const ACTUAL_MOVE_THRESHOLD = 0.5; // m/s — below this, no walk/run animation
         const WALK_SPEED_THRESHOLD = WALK_SPEED * 0.6; // below this = walk, above = run
         const actualMoving = hSpeed > ACTUAL_MOVE_THRESHOLD && currentlyGrounded && jumpPhase === "none";
@@ -1335,6 +1323,7 @@ export default function PlayerController({sendUpdate, rigidBodyRef: sharedBodyRe
             }
 
             // Delegate slide impact resolution to CollisionHandler (pure function)
+            // CollisionHandler now handles victim-side knockback and bot aggression detection
             const collisionResult = handleCollisionShared({
                 event: e,
                 attacker: {
@@ -1366,88 +1355,12 @@ export default function PlayerController({sendUpdate, rigidBodyRef: sharedBodyRe
                 getPowerUpEffect,
                 applyBotKnockback,
                 damageBot,
+                getBotVelocity,
+                BOT_COMBAT,
+                victimBodyRef: {current: other},
+                victimPlayerGroupRef: playerGroupRef,
                 impactTracker: impactTracker.current,
             });
-
-            // Bot-specific routing stays in PlayerController (not in CollisionHandler)
-            if (isBot && collisionResult.victimKnockback && slideState.current.isSliding) {
-                const slidePowerUp = useGameStore.getState().powerUp;
-                const hasSlidePowerUp = slidePowerUp?.category === "slide";
-                const blastPowerMultiplier = hasSlidePowerUp
-                    ? getPowerUpEffect("slide", slidePowerUp.rarity, "blastPowerMultiplier")
-                    : 1;
-                const BLAST_POWER = PLAYER_BASELINE.knockback.baseBlastPower * blastPowerMultiplier;
-
-                const botVel = getBotVelocity(other.userData.id) || {x: 0, z: 0};
-                const bvx = Number(botVel.x ?? 0);
-                const bvz = Number(botVel.z ?? 0);
-                const impact = resolveImpact(
-                    {
-                        x: attackerSnap.x,
-                        z: attackerSnap.z,
-                        vx: worldVelocityRef.current.x,
-                        vz: worldVelocityRef.current.z,
-                    },
-                    {
-                        x: victimSnap.x,
-                        z: victimSnap.z,
-                        vx: Number.isFinite(bvx) ? bvx : 0,
-                        vz: Number.isFinite(bvz) ? bvz : 0,
-                    }
-                );
-                if (impact.aggressor === "a") {
-                    applyBotKnockback(other.userData.id, impact.knockDir, BLAST_POWER);
-                    damageBot(other.userData.id, BOT_COMBAT.hitDamage, "local");
-                }
-            }
-
-            // Victim-side knockback (when a sliding player hits us)
-            if (other.userData?.isSliding && !slideState.current.isSliding) {
-                const attackerPos = victimSnap;
-                const victimPos = attackerSnap;
-                const attackerVel = attackerVelSnap;
-
-                const gvx = victimPos.x - attackerPos.x;
-                const gvz = victimPos.z - attackerPos.z;
-                const gLen = Math.hypot(gvx, gvz);
-                const glanceDir =
-                    gLen > 1e-4 ? new THREE.Vector3(gvx / gLen, 0, gvz / gLen) : new THREE.Vector3(0, 0, 1);
-
-                const aLen = Math.hypot(attackerVel.x, attackerVel.z);
-                const velDir =
-                    aLen > 1e-4 ? new THREE.Vector3(attackerVel.x / aLen, 0, attackerVel.z / aLen) : glanceDir.clone();
-
-                const finalDir = new THREE.Vector3().copy(velDir).multiplyScalar(0.7).addScaledVector(glanceDir, 0.3);
-                if (finalDir.lengthSq() < 1e-8) finalDir.copy(glanceDir);
-                finalDir.normalize();
-
-                const rawMult = other.userData?.slideMultiplier || 1;
-                const slideMultiplier = Number.isFinite(rawMult) ? rawMult : 1;
-                const attackerSpeed = Math.hypot(attackerVel.x, attackerVel.z);
-                const force = Number.isFinite(attackerSpeed) ? Math.max(attackerSpeed * 800 * slideMultiplier, 25) : 25;
-                const safeForce = Math.min(force, 50000);
-
-                if (safeForce > 0) {
-                    try {
-                        soundManager.playPositional("hit", playerGroupRef.current, 1, 5, 1.0, 50, false);
-                    } catch {}
-                }
-
-                try {
-                    if ([finalDir.x, finalDir.z].every(Number.isFinite)) {
-                        rigidBodyRef.current.applyImpulse(
-                            {
-                                x: finalDir.x * safeForce,
-                                y: safeForce,
-                                z: finalDir.z * safeForce,
-                            },
-                            true
-                        );
-                    }
-                } catch {}
-
-                triggerRipple();
-            }
         } catch {
             /* collision callbacks must never crash the frame */
         }

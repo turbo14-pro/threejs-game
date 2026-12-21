@@ -25,6 +25,10 @@ const IMPACT_TRACKER_WINDOW = 2000; // ms
  * @param {Function} params.getPowerUpEffect - Power-up effect getter
  * @param {Function} params.applyBotKnockback - Bot knockback function (server only)
  * @param {Function} params.damageBot - Bot damage function (server only)
+ * @param {Function} params.getBotVelocity - Get bot velocity for aggression detection
+ * @param {Object} params.BOT_COMBAT - Bot combat config
+ * @param {Object} params.victimBodyRef - Victim's rigid body ref (for victim-side knockback)
+ * @param {Object} params.victimPlayerGroupRef - Victim's player group ref (for sounds)
  * @param {Object} params.impactTracker - Set for deduplication
  * @returns {Object} { attackerKnockback, victimKnockback, effects }
  */
@@ -43,6 +47,10 @@ export function handleCollision(params) {
         getPowerUpEffect,
         applyBotKnockback,
         damageBot,
+        getBotVelocity,
+        BOT_COMBAT,
+        victimBodyRef,
+        victimPlayerGroupRef,
         impactTracker,
     } = params;
 
@@ -188,6 +196,95 @@ export function handleCollision(params) {
     if (isAttackerSliding && slidingEntity.slideStateRef) {
         slidingEntity.slideStateRef.isSliding = false;
         slidingEntity.slideStateRef.slideFadeRef = true;
+    }
+
+    // --- VICTIM-SIDE KNOCKBACK (when a sliding player hits the victim) ---
+    // If the victim is NOT sliding but the attacker IS, apply knockback to the victim
+    if (isAttackerSliding && victimBodyRef && victimBodyRef.current) {
+        const attackerVel = attacker.velocity || {x: 0, z: 0};
+        const attackerSpeed = Math.hypot(attackerVel.x, attackerVel.z);
+
+        // Calculate glancing blow direction
+        const attackerPos = {x: attacker.body?.translation?.()?.x ?? 0, z: attacker.body?.translation?.()?.z ?? 0};
+        const victimPos = {x: victim.body?.translation?.()?.x ?? 0, z: victim.body?.translation?.()?.z ?? 0};
+        const gvx = victimPos.x - attackerPos.x;
+        const gvz = victimPos.z - attackerPos.z;
+        const gLen = Math.hypot(gvx, gvz);
+        const glanceDir = gLen > 1e-4 ? {x: gvx / gLen, z: gvz / gLen} : {x: 0, z: 1};
+
+        // Blend attacker velocity with glancing blow
+        const aLen = Math.hypot(attackerVel.x, attackerVel.z);
+        const velDir = aLen > 1e-4 ? {x: attackerVel.x / aLen, z: attackerVel.z / aLen} : glanceDir;
+
+        const finalDir = {
+            x: velDir.x * 0.7 + glanceDir.x * 0.3,
+            z: velDir.z * 0.7 + glanceDir.z * 0.3,
+        };
+        const finalDirLen = Math.hypot(finalDir.x, finalDir.z);
+        if (finalDirLen < 1e-8) {
+            finalDir.x = glanceDir.x;
+            finalDir.z = glanceDir.z;
+        } else {
+            finalDir.x /= finalDirLen;
+            finalDir.z /= finalDirLen;
+        }
+
+        // Scale force by attacker speed
+        const rawMult = victim.slideMultiplier || 1;
+        const slideMultiplier = Number.isFinite(rawMult) ? rawMult : 1;
+        const force = Number.isFinite(attackerSpeed) ? Math.max(attackerSpeed * 800 * slideMultiplier, 25) : 25;
+        const safeForce = Math.min(force, 50000);
+
+        // Play hit sound
+        if (safeForce > 0 && soundManager && victimPlayerGroupRef) {
+            try {
+                soundManager.playPositional("hit", victimPlayerGroupRef.current, 1, 5, 1.0, 50, false);
+            } catch {}
+        }
+
+        // Apply impulse to victim
+        try {
+            if ([finalDir.x, finalDir.z].every(Number.isFinite)) {
+                victimBodyRef.current.applyImpulse(
+                    {
+                        x: finalDir.x * safeForce,
+                        y: safeForce,
+                        z: finalDir.z * safeForce,
+                    },
+                    true
+                );
+            }
+        } catch {}
+
+        // Trigger ripple
+        if (triggerRipple) {
+            triggerRipple();
+        }
+    }
+
+    // --- BOT AGGRESSION DETECTION ---
+    if (victim.isBot && applyBotKnockback && damageBot && getBotVelocity && BOT_COMBAT) {
+        const botVel = getBotVelocity(victim.id) || {x: 0, z: 0};
+        const bvx = Number(botVel.x ?? 0);
+        const bvz = Number(botVel.z ?? 0);
+        const impact = resolveImpact(
+            {
+                x: attacker.body?.translation?.()?.x ?? 0,
+                z: attacker.body?.translation?.()?.z ?? 0,
+                vx: attacker.velocity?.x ?? 0,
+                vz: attacker.velocity?.z ?? 0,
+            },
+            {
+                x: victim.body?.translation?.()?.x ?? 0,
+                z: victim.body?.translation?.()?.z ?? 0,
+                vx: Number.isFinite(bvx) ? bvx : 0,
+                vz: Number.isFinite(bvz) ? bvz : 0,
+            }
+        );
+        if (impact.aggressor === "a") {
+            applyBotKnockback(victim.id, impact.knockDir, BLAST_POWER);
+            damageBot(victim.id, BOT_COMBAT.hitDamage, "local");
+        }
     }
 
     return {
