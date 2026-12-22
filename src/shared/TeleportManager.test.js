@@ -1,11 +1,7 @@
 import {describe, it, expect} from "vitest";
 
 // Test: TeleportManager target computation
-import {
-    computeTeleportTarget,
-    sanitizeTeleportTarget,
-    isTeleportConfirmed,
-} from "../shared/TeleportManager.js";
+import {computeTeleportTarget, sanitizeTeleportTarget, isTeleportConfirmed} from "../shared/TeleportManager.js";
 
 describe("TeleportManager - computeTeleportTarget", () => {
     it("returns a target within world bounds", () => {
@@ -38,8 +34,7 @@ describe("TeleportManager - computeTeleportTarget", () => {
 
     it("avoids the center spawn zone", () => {
         const target = computeTeleportTarget({pendingTeleportTarget: null});
-        const inCenterZone =
-            Math.abs(target.x) < 45 && target.z > -75 && target.z < 30;
+        const inCenterZone = Math.abs(target.x) < 45 && target.z > -75 && target.z < 30;
         expect(inCenterZone).toBe(false);
     });
 });

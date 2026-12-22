@@ -10,21 +10,13 @@ describe("GroundProbe - probeGround", () => {
     const mockCastShapeMiss = () => null;
 
     it("returns grounded=true when glue hit detected", () => {
-        const result = probeGround(
-            {x: 0, y: 2.5, z: 0},
-            mockCastShapeHit,
-            mockCastShapeHit
-        );
+        const result = probeGround({x: 0, y: 2.5, z: 0}, mockCastShapeHit, mockCastShapeHit);
         expect(result.currentlyGrounded).toBe(true);
         expect(result.veryCloseToGround).toBe(true);
     });
 
     it("returns grounded=false when no hit detected", () => {
-        const result = probeGround(
-            {x: 0, y: 10, z: 0},
-            mockCastShapeMiss,
-            mockCastShapeMiss
-        );
+        const result = probeGround({x: 0, y: 10, z: 0}, mockCastShapeMiss, mockCastShapeMiss);
         expect(result.currentlyGrounded).toBe(false);
         expect(result.veryCloseToGround).toBe(false);
     });

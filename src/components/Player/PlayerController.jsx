@@ -620,9 +620,7 @@ export default function PlayerController({sendUpdate, rigidBodyRef: sharedBodyRe
                         rigidBodyRef.current.setAngvel({x: 0, y: 0, z: 0}, true);
                     } catch {}
                 } else {
-                    const dist = Math.sqrt(
-                        (cx - t.x) ** 2 + (cy - t.y) ** 2 + (cz - t.z) ** 2
-                    );
+                    const dist = Math.sqrt((cx - t.x) ** 2 + (cy - t.y) ** 2 + (cz - t.z) ** 2);
 
                     // Only clear when actually at target (within 0.5m) — otherwise re-apply
                     if (isTeleportConfirmed(cx, cy, cz, t.x, t.y, t.z)) {
@@ -800,7 +798,19 @@ export default function PlayerController({sendUpdate, rigidBodyRef: sharedBodyRe
                 const groundShape = playerGroupRef.current.userData._groundShape;
                 const result = probeGround(
                     probePos,
-                    (origin, rot, vel, shape, maxToi, distance, hitReport, excludeBody, collisionGroup, collisionFilter, exclude) =>
+                    (
+                        origin,
+                        rot,
+                        vel,
+                        shape,
+                        maxToi,
+                        distance,
+                        hitReport,
+                        excludeBody,
+                        collisionGroup,
+                        collisionFilter,
+                        exclude
+                    ) =>
                         world.castShape(
                             origin,
                             rot,

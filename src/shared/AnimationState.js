@@ -33,10 +33,7 @@ export function computeAnimationState({
 
     const WALK_SPEED_THRESHOLD = walkSpeed * 0.6;
 
-    const actualMoving =
-        safeHSpeed > ACTUAL_MOVE_THRESHOLD &&
-        currentlyGrounded === true &&
-        jumpPhase === "none";
+    const actualMoving = safeHSpeed > ACTUAL_MOVE_THRESHOLD && currentlyGrounded === true && jumpPhase === "none";
     const actualWalking = actualMoving && safeHSpeed < WALK_SPEED_THRESHOLD;
 
     let travelDir = moveDir;

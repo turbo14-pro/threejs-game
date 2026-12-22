@@ -42,7 +42,10 @@ export function computeTeleportTarget({pendingTeleportTarget} = {}) {
     const rand = createSeededRandom(42);
     const cerealPositions = [];
     for (let i = 0; i < 20; i++) {
-        let bx, bz, valid = false, attempts = 0;
+        let bx,
+            bz,
+            valid = false,
+            attempts = 0;
         while (!valid && attempts < 100) {
             bx = (rand() - 0.5) * 520;
             bz = (rand() - 0.5) * 520;
@@ -60,7 +63,9 @@ export function computeTeleportTarget({pendingTeleportTarget} = {}) {
         if (valid) cerealPositions.push({x: bx, z: bz});
     }
 
-    let tx, tz, placed = false;
+    let tx,
+        tz,
+        placed = false;
     for (let attempt = 0; attempt < 200; attempt++) {
         tx = (Math.random() - 0.5) * TABLE_HALF * 2;
         tz = (Math.random() - 0.5) * TABLE_HALF * 2;

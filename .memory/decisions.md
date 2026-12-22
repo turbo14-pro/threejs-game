@@ -25,3 +25,5 @@
 - [updated-architecture-audit] Updated architecture audit completed after movement unification. Remaining candidates: PlayerController.jsx inline systems (Strong), RemotePlayer.jsx server config import (Strong), useGameStore.js god object (Speculative), CollisionHandler.js seam clarity (Speculative). Report at C:\Users\theda\AppData\Local\Temp\architecture-review-20261222-updated.html
 
 - [playercontroller-extraction-plan] Updated planning docs for PlayerController.jsx inline system extraction. Plan: extract TeleportManager, GroundProbe, KnockbackApplier, AnimationState as pure JS modules; PlayerController becomes thin orchestrator. 6-batch TDD plan at .agents/docs/architecture/plan.md
+
+- [architecture-rules-updated] Updated .agents/rules/architecture.md to reflect completed movement unification (movement.js, deleted CharacterControl.js + baseGame.js) and PlayerController mechanic extraction (TeleportManager, GroundProbe, KnockbackApplier, AnimationState). Total ~795 lines removed from PlayerController.jsx.
