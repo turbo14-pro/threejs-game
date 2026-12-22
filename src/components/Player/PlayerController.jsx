@@ -11,6 +11,10 @@ import {setLocalPlayerWorldPos, setLocalPlayerWorldVel} from "../World/items/Pow
 import {damageBot, applyBotKnockback, getBotVelocity} from "./botRegistry.js";
 import {BOT_COMBAT} from "./BotAI.jsx";
 import {computeVelocity, getWalkSpeed, getSprintSpeed} from "../../shared/movement.js";
+import {computeTeleportTarget, sanitizeTeleportTarget, isTeleportConfirmed} from "../../shared/TeleportManager.js";
+import {probeGround} from "../../shared/GroundProbe.js";
+import {computeKnockback} from "../../shared/KnockbackApplier.js";
+import {computeAnimationState} from "../../shared/AnimationState.js";
 import {useDashController} from "../../shared/useDashController.js";
 import {useJumpController} from "../../shared/useJumpController.js";
 import {useSlideController} from "../../shared/useSlideController.js";
@@ -407,87 +411,11 @@ export default function PlayerController({sendUpdate, rigidBodyRef: sharedBodyRe
                     if (soundManager && soundManager.listener)
                         soundManager.playPositional("teleport", playerGroupRef.current, 1, 10, 1.0, 50, false);
 
-                    // Use custom spawn target if set by spawnPlayerAtRandomLocation, otherwise generate random
-                    let tx, tz, ty;
                     const target = useGameStore.getState().pendingTeleportTarget;
-                    if (target) {
-                        tx = target.x;
-                        tz = target.z;
-                        ty = target.y;
-                        // DON'T clear here — useFrame needs it; clear only after confirm
-                    } else {
-                        // Replicate cereal box positions (must match Arena.jsx seededRandom(42))
-                        const seededRandom = (seed) => {
-                            let s = seed;
-                            return () => {
-                                s = (s * 9301 + 49297) % 233280;
-                                return s / 233280;
-                            };
-                        };
-                        const rand = seededRandom(42);
-                        const cerealPositions = [];
-                        for (let i = 0; i < 20; i++) {
-                            let bx,
-                                bz,
-                                valid = false,
-                                attempts = 0;
-                            while (!valid && attempts < 100) {
-                                bx = (rand() - 0.5) * 520;
-                                bz = (rand() - 0.5) * 520;
-                                attempts++;
-                                if (Math.abs(bx) < 45 && bz > -75 && bz < 30) continue;
-                                let ok = true;
-                                for (const b of cerealPositions) {
-                                    if (Math.hypot(bx - b.x, bz - b.z) < 42) {
-                                        ok = false;
-                                        break;
-                                    }
-                                }
-                                if (ok) valid = true;
-                            }
-                            if (valid) cerealPositions.push({x: bx, z: bz});
-                        }
-
-                        const TABLE_HALF = 280;
-                        const PLATFORM_ZONES = [
-                            {cx: 0, cz: 0, rx: 50, rz: 35},
-                            {cx: 0, cz: -45, rx: 40, rz: 20},
-                            {cx: 0, cz: -22.5, rx: 12, rz: 15},
-                        ];
-                        const SAFE_DIST = 22;
-
-                        let placed = false;
-                        for (let attempt = 0; attempt < 200; attempt++) {
-                            tx = (Math.random() - 0.5) * TABLE_HALF * 2;
-                            tz = (Math.random() - 0.5) * TABLE_HALF * 2;
-                            let inZone = false;
-                            for (const z of PLATFORM_ZONES) {
-                                if (Math.abs(tx - z.cx) < z.rx && Math.abs(tz - z.cz) < z.rz) {
-                                    inZone = true;
-                                    break;
-                                }
-                            }
-                            if (inZone) continue;
-                            let tooClose = false;
-                            for (const b of cerealPositions) {
-                                if (Math.hypot(tx - b.x, tz - b.z) < SAFE_DIST) {
-                                    tooClose = true;
-                                    break;
-                                }
-                            }
-                            if (tooClose) continue;
-                            placed = true;
-                            break;
-                        }
-                        if (!placed) {
-                            tx = 0;
-                            tz = 80;
-                        }
-                        ty = 15; // 15m above arena floor
-                    }
+                    const targetPos = computeTeleportTarget({pendingTeleportTarget: target});
 
                     // Store target — useFrame will apply it outside the physics step
-                    pendingTeleport.current = {x: tx, y: ty, z: tz};
+                    pendingTeleport.current = targetPos;
 
                     // Lock pointer and set game state to playing
                     try {
@@ -537,10 +465,10 @@ export default function PlayerController({sendUpdate, rigidBodyRef: sharedBodyRe
             const setIsStunned = useGameStore.getState().setIsStunned;
             setIsStunned(true);
 
-            const forceMultiplier = knockbackForce;
-            const normalizedForce = Math.min(1, forceMultiplier / 250);
+            const {vx, vz, vy} = computeKnockback(knockbackDir, knockbackForce);
+
             // 1. Horizontal push
-            externalForce.current.set(knockbackDir.x * forceMultiplier, 0, knockbackDir.z * forceMultiplier);
+            externalForce.current.set(vx, 0, vz);
 
             // 2. Vertical pop — scaled proportionally to the knockback force
             const currentVel = rigidBodyRef.current.linvel();
@@ -549,7 +477,7 @@ export default function PlayerController({sendUpdate, rigidBodyRef: sharedBodyRe
             rigidBodyRef.current.setLinvel(
                 {
                     x: safeCurVX,
-                    y: 55 * normalizedForce,
+                    y: vy,
                     z: safeCurVZ,
                 },
                 true
@@ -680,8 +608,7 @@ export default function PlayerController({sendUpdate, rigidBodyRef: sharedBodyRe
         // would setTranslation(NaN) forever — poisoning the body and every attached
         // PositionalAudio (linearRamp throws every frame).
         if (pendingTeleport.current) {
-            const raw = pendingTeleport.current;
-            const t = sanitizeTeleportTarget(raw);
+            const t = sanitizeTeleportTarget(pendingTeleport.current);
             if (!t) {
                 pendingTeleport.current = null;
                 teleportRetries.current = 0;
@@ -708,13 +635,12 @@ export default function PlayerController({sendUpdate, rigidBodyRef: sharedBodyRe
                         rigidBodyRef.current.setAngvel({x: 0, y: 0, z: 0}, true);
                     } catch {}
                 } else {
-                    const dx = cx - t.x,
-                        dy = cy - t.y,
-                        dz = cz - t.z;
-                    const dist = Math.sqrt(dx * dx + dy * dy + dz * dz);
+                    const dist = Math.sqrt(
+                        (cx - t.x) ** 2 + (cy - t.y) ** 2 + (cz - t.z) ** 2
+                    );
 
                     // Only clear when actually at target (within 0.5m) — otherwise re-apply
-                    if (dist < 0.5) {
+                    if (isTeleportConfirmed(cx, cy, cz, t.x, t.y, t.z)) {
                         pendingTeleport.current = null;
                         teleportRetries.current = 0;
                         try {
@@ -725,7 +651,7 @@ export default function PlayerController({sendUpdate, rigidBodyRef: sharedBodyRe
                         // Re-apply: wake, translate, zero velocity — loop keeps firing
                         try {
                             rigidBodyRef.current.wakeUp();
-                            rigidBodyRef.current.setTranslation({x: t.x, y: t.y, z: t.z}, true);
+                            rigidBodyRef.current.setTranslation(t, true);
                             rigidBodyRef.current.setLinvel({x: 0, y: 0, z: 0}, true);
                             rigidBodyRef.current.setAngvel({x: 0, y: 0, z: 0}, true);
                         } catch {}
@@ -868,8 +794,7 @@ export default function PlayerController({sendUpdate, rigidBodyRef: sharedBodyRe
             playerGroupRef.current.quaternion.copy(targetQuat);
         }
 
-        // Reliable ground detection via ShapeCast (SphereCast)
-        // Replaces the single thin RayCast so that standing on edges works correctly
+        // Reliable ground detection via GroundProbe (pure ShapeCast wrapper)
         let currentlyGrounded = false;
         let veryCloseToGround = false;
         // Snapshot origin into plain numbers: feeding live WASM proxies or NaN into castShape
@@ -888,45 +813,32 @@ export default function PlayerController({sendUpdate, rigidBodyRef: sharedBodyRe
 
             if (playerGroupRef.current?.userData?._groundShape) {
                 const groundShape = playerGroupRef.current.userData._groundShape;
-                const shapeRotation = {w: 1.0, x: 0.0, y: 0.0, z: 0.0};
-                const rayDirG = {x: 0, y: -1, z: 0};
-
-                // 1. Glue Sensor (Long): Keeps physics stable - extends slightly below capsule bottom
-                const glueHit = world.castShape(
+                const result = probeGround(
                     probePos,
-                    shapeRotation,
-                    rayDirG,
+                    (origin, rot, vel, shape, maxToi, distance, hitReport, excludeBody, collisionGroup, collisionFilter, exclude) =>
+                        world.castShape(
+                            origin,
+                            rot,
+                            vel,
+                            shape,
+                            maxToi,
+                            distance,
+                            hitReport,
+                            excludeBody,
+                            collisionGroup,
+                            collisionFilter,
+                            exclude
+                        ),
                     groundShape,
-                    0.0,
-                    2.5, // Distance from center for 5m pill (bottom is at -2.5), extends 0.1 below
-                    true,
-                    null,
-                    0x00010001,
-                    null,
                     rigidBodyRef.current
                 );
-                currentlyGrounded = glueHit !== null;
-
-                // 2. Impact Sensor (Longer): Triggers landing animation EARLIER (when higher above ground)
-                // Must be LONGER than glue sensor so it detects ground first
-                const impactHit = world.castShape(
-                    probePos,
-                    shapeRotation,
-                    rayDirG,
-                    groundShape,
-                    0.0,
-                    3.0, // Longer distance (3.0 > 2.6) so it hits ground FIRST
-                    true,
-                    null,
-                    0x00010001,
-                    null,
-                    rigidBodyRef.current
-                );
-                veryCloseToGround = impactHit !== null;
+                currentlyGrounded = result.currentlyGrounded;
+                veryCloseToGround = result.veryCloseToGround;
             }
         } catch {
             // Fallback if castShape fails for some reason during hot-reload
             currentlyGrounded = false;
+            veryCloseToGround = false;
         }
 
         // Sync refs for the footstep callback (stable useCallback outside useFrame)
@@ -1001,33 +913,24 @@ export default function PlayerController({sendUpdate, rigidBodyRef: sharedBodyRe
 
         // --- VELOCITY-BASED ANIMATION STATE ---
         // Tie animations to actual horizontal velocity, not input.
-        // If the player is blocked by an obstacle (velocity ≈ 0), no walk/run animation plays.
-        // If running but velocity is low (blocked sideways), walk animation plays instead.
         const hSpeed = Math.sqrt(
             (Number.isFinite(currentVelocity.x) ? currentVelocity.x * currentVelocity.x : 0) +
                 (Number.isFinite(currentVelocity.z) ? currentVelocity.z * currentVelocity.z : 0)
         );
         hSpeedRef.current = Number.isFinite(hSpeed) ? hSpeed : 0; // Sync for animation speed in PlayerModel
-        const ACTUAL_MOVE_THRESHOLD = 0.5; // m/s — below this, no walk/run animation
-        const WALK_SPEED_THRESHOLD = WALK_SPEED * 0.6; // below this = walk, above = run
-        const actualMoving = hSpeed > ACTUAL_MOVE_THRESHOLD && currentlyGrounded && jumpState.current.phase === "none";
-        const actualWalking = actualMoving && hSpeed < WALK_SPEED_THRESHOLD;
+        const animResult = computeAnimationState({
+            hSpeed,
+            currentlyGrounded,
+            jumpPhase: jumpState.current.phase,
+            walkSpeed: WALK_SPEED,
+            rotationY: rotationY.current,
+            velocity: currentVelocity,
+            moveDir: moveDirRef.current,
+        });
+        const actualMoving = animResult.isMoving;
+        const actualWalking = animResult.isWalking;
         actualWalkingRef.current = actualWalking;
-
-        // Compute travel direction from velocity (world space) for jump state machine
-        // This ensures double jump direction matches actual movement, not camera-relative input
-        let travelDir = "for";
-        if (hSpeed > 0.1) {
-            // Project velocity onto character's local forward/back axes
-            // Character forward in world space
-            const charForwardX = -Math.sin(rotationY.current);
-            const charForwardZ = -Math.cos(rotationY.current);
-            const velDotForward = currentVelocity.x * charForwardX + currentVelocity.z * charForwardZ;
-            travelDir = velDotForward >= 0 ? "for" : "bac";
-        } else {
-            // Fallback to moveDir when stationary
-            travelDir = moveDirRef.current;
-        }
+        const travelDir = animResult.travelDir;
 
         // Ground detection already calculated above
 
