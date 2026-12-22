@@ -1,6 +1,6 @@
 /**
  * BaseGame — shared physics logic between client and server.
- * Re-exports from characterControl.js (single source of truth).
+ * Re-exports from movement.js (single source of truth).
  * Imported by both PlayerController.jsx (client) and physics-worker.mjs (server).
  */
 export {

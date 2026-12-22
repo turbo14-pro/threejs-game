@@ -1,6 +1,6 @@
 /**
  * CollisionHandler — Pure impact resolution for all entity types
- * Uses shared resolveImpact from characterControl.js
+ * Uses shared resolveImpact from movement.js
  * Shared between client (PlayerController) and server (physics-worker for bots/TinCans)
  */
 
