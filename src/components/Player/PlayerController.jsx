@@ -10,14 +10,11 @@ import {PLAYER_BASELINE, getMaxJumps, getPowerUpEffect, getActionIntensity} from
 import {setLocalPlayerWorldPos, setLocalPlayerWorldVel} from "../World/items/PowerUpCoin.jsx";
 import {damageBot, applyBotKnockback, getBotVelocity} from "./botRegistry.js";
 import {BOT_COMBAT} from "./BotAI.jsx";
-import {
-    computeVelocity,
-    getWalkSpeed,
-    getSprintSpeed,
-} from "../../shared/characterControl.js";
+import {computeVelocity, getWalkSpeed, getSprintSpeed} from "../../shared/characterControl.js";
 import {useDashController} from "../../shared/useDashController.js";
 import {useJumpController} from "../../shared/useJumpController.js";
 import {useSlideController} from "../../shared/useSlideController.js";
+import {usePlayerMovement} from "../../shared/usePlayerMovement.js";
 import {createInitialJumpState} from "../../shared/jumpStateMachine.js";
 import {createInitialCameraState, updateCameraInput, stepCamera} from "../../shared/CameraController.js";
 import {createInitialNetworkState, stepNetwork, handleReconciliation} from "../../shared/NetworkBroadcaster.js";
@@ -93,6 +90,25 @@ function snapTranslation(t) {
     }
 }
 
+function isFiniteQuaternion(quaternion) {
+    return (
+        quaternion &&
+        Number.isFinite(quaternion.x) &&
+        Number.isFinite(quaternion.y) &&
+        Number.isFinite(quaternion.z) &&
+        Number.isFinite(quaternion.w)
+    );
+}
+
+function isFiniteMatrix4(matrix) {
+    return (
+        matrix &&
+        Array.isArray(matrix.elements) &&
+        matrix.elements.length === 16 &&
+        matrix.elements.every(Number.isFinite)
+    );
+}
+
 export default function PlayerController({sendUpdate, rigidBodyRef: sharedBodyRef}) {
     // Use the shared ref from GameCanvas (so LightFollower can read the body)
     // when provided; otherwise fall back to a local ref.
@@ -136,17 +152,8 @@ export default function PlayerController({sendUpdate, rigidBodyRef: sharedBodyRe
     const netState = useRef(createInitialNetworkState());
 
     // --- JUMP STATE MACHINE (shared) ---
+    // jumpState.current is mutated in place by useJumpController; single source of truth for JSX.
     const jumpState = useRef(createInitialJumpState());
-    // Store jumpResult in ref for access in JSX (computed in useFrame)
-    const jumpResultRef = useRef({
-        jumpLock: {sprint: false, dir: "for"},
-        jumpPhase: "none",
-        jumpCount: 0,
-        jumpTransitionIdIncrement: false,
-        applyPhysicsJump: false,
-        physicsJumpVelocity: 0,
-        soundTrigger: null,
-    });
 
     // --- RECONCILIATION LISTENER — Delegated to NetworkBroadcaster ---
     useEffect(() => {
@@ -202,11 +209,10 @@ export default function PlayerController({sendUpdate, rigidBodyRef: sharedBodyRe
         return unsubscribe;
     }, []);
 
-    // --- REUSABLE HOOK RESULTS (initialized for initial render before useFrame runs) ---
-    // useDashController is called inside useFrame, which doesn't execute on initial mount
-    // before the first render. Initialize dashResult with default values here so the
-    // JSX referencing dashResult.isDashingVisual doesn't throw ReferenceError.
-    const dashResultDefault = {
+    // --- REUSABLE HOOK STATE (owned by hooks, refs for JSX access before useFrame runs) ---
+    // Hooks are called inside useFrame, which doesn't execute on initial mount.
+    // Refs are initialized with hook defaults so JSX has defined values on first render.
+    const dashState = useRef({
         isDashing: false,
         isDashingVisual: false,
         dashCooldown: 0,
@@ -219,40 +225,16 @@ export default function PlayerController({sendUpdate, rigidBodyRef: sharedBodyRe
         targetRotationY: null,
         finalX: 0,
         finalZ: 0,
-    };
-    let dashResult = dashResultDefault;
+    });
 
-    // --- JUMP PHASE INITIALIZATION ---
-    // useJumpController is called inside useFrame, which doesn't execute on initial mount
-    // before the first render. Initialize jumpPhase with default value here so the
-    // JSX referencing jumpPhase doesn't throw ReferenceError.
-    const jumpPhaseDefault = "none";
-    let jumpPhase = jumpPhaseDefault;
-
-    // --- PLAYER MODEL STATE INITIALIZATION ---
-    // These variables are referenced in JSX for <PlayerModel> mounting but are only
-    // updated inside useFrame. Initialize them here so the initial render doesn't
-    // throw ReferenceError.
-    const isMovingDefault = false;
-    let isMoving = isMovingDefault;
-
-    const moveDirDefault = "for";
-    let moveDir = moveDirDefault;
-
-    const isWalkingDefault = false;
-    let isWalking = isWalkingDefault;
-
-    const jumpTransitionIdDefault = 0;
-    let jumpTransitionId = jumpTransitionIdDefault;
-
-    const jumpCountDefault = 0;
-    let jumpCount = jumpCountDefault;
-
-    const isDashingVisualDefault = false;
-    let isDashingVisual = isDashingVisualDefault;
-
-    const isSlidingDefault = false;
-    let isSliding = isSlidingDefault;
+    // Jump state owned by useJumpController; jumpState.current is mutated in place by the hook.
+    const isMovingRef = useRef(false);
+    const moveDirRef = useRef("for");
+    const isWalkingRef = useRef(false);
+    const jumpTransitionIdRef = useRef(0);
+    const jumpCountRef = useRef(0);
+    const isDashingVisualRef = useRef(false);
+    const isSlidingRef = useRef(false);
 
     // --- REFS / TIMERS ---
     // P1-#9: caps how many frames a teleport may keep re-applying (see useFrame).
@@ -294,7 +276,6 @@ export default function PlayerController({sendUpdate, rigidBodyRef: sharedBodyRe
         [stopLoopSound]
     );
     const preImpactVelocity = useRef(new THREE.Vector3());
-    const isSlidingRef = useRef(false); // Mirror isSliding state for collision handler (avoids stale closure)
     const dashSoundRef = useRef(null); // Reference to fade dash sound
     const dashFadeRef = useRef(false); // True while dash sound is fading out
     const dashDir = useRef(new THREE.Vector3());
@@ -830,24 +811,27 @@ export default function PlayerController({sendUpdate, rigidBodyRef: sharedBodyRe
 
         // When dashing or menu open, zero out movement
         let moveX, moveZ;
-        if (isDashing.current || menuOpen) {
+        if (dashState.current.isDashing || menuOpen) {
             moveX = 0;
             moveZ = 0;
         } else {
-            const vel = computeVelocity(movement.moveInput, rotationY.current, movement.walkingInput ? getWalkSpeed() : getSprintSpeed());
+            const vel = computeVelocity(
+                movement.moveInput,
+                rotationY.current,
+                movement.walkingInput ? getWalkSpeed() : getSprintSpeed()
+            );
             moveX = vel.vx;
             moveZ = vel.vz;
         }
 
         const {walkingInput, jumpingInput, slidingInput, dashInput, moving} = movement;
 
-        // Use dash controller hook — state is owned by the hook, we use returns directly
-        // dashResult is initialized with dashResultDefault above; useFrame updates it each frame
+        // Dash controller hook — state owned by hook, refs updated from returns
         const dashResult = useDashController({
             dashInput,
-            prevDashInput: prevDashInput.current,
-            isDashing: isDashing.current,
-            dashCooldown: dashCooldown.current,
+            prevDashInput: dashState.current.prevDashInput,
+            isDashing: dashState.current.isDashing,
+            dashCooldown: dashState.current.dashCooldown,
             rotationY: rotationY.current,
             rigidBodyRef,
             playerGroupRef,
@@ -859,19 +843,21 @@ export default function PlayerController({sendUpdate, rigidBodyRef: sharedBodyRe
             audioFlag,
         });
 
-        // Sync hook results into our initialized variable so JSX always has a defined value
-        isDashing.current = dashResult.isDashing;
-        dashCooldown.current = dashResult.dashCooldown;
-        prevDashInput.current = dashResult.prevDashInput;
-        dashDir.current.set(dashResult.dashDir.x, dashResult.dashDir.y, dashResult.dashDir.z);
-        dashStartPos.current.set(dashResult.dashStartPos.x, dashResult.dashStartPos.y, dashResult.dashStartPos.z);
-        dashSoundRef.current = dashResult.dashSoundRef;
-        dashFadeRef.current = dashResult.dashFadeRef;
-
-        // Update visual state from hook return
-        if (dashResult.isDashingVisual !== isDashingVisual) {
-            isDashingVisual = dashResult.isDashingVisual;
-        }
+        // Update dashState ref from hook results (single source of truth)
+        dashState.current = {
+            isDashing: dashResult.isDashing,
+            isDashingVisual: dashResult.isDashingVisual,
+            dashCooldown: dashResult.dashCooldown,
+            prevDashInput: dashResult.prevDashInput,
+            dashDir: dashResult.dashDir,
+            dashStartPos: dashResult.dashStartPos,
+            dashSoundRef: dashResult.dashSoundRef,
+            dashFadeRef: dashResult.dashFadeRef,
+            activateDash: dashResult.activateDash,
+            targetRotationY: dashResult.targetRotationY,
+            finalX: dashResult.finalX,
+            finalZ: dashResult.finalZ,
+        };
 
         // Apply visual rotation lock during dash
         if (dashResult.targetRotationY !== null && playerGroupRef.current) {
@@ -957,7 +943,7 @@ export default function PlayerController({sendUpdate, rigidBodyRef: sharedBodyRe
         // `moving` comes from usePlayerMovement above
 
         // DEBUG: Only log if we are moving or if we just stopped
-        if (moving || isMoving) {
+        if (moving || isMovingRef.current) {
             // debugLog(`[Move Debug] moveX: ${moveX.toFixed(2)}, moveZ: ${moveZ.toFixed(2)}, moving: ${moving}`);
         }
 
@@ -981,21 +967,15 @@ export default function PlayerController({sendUpdate, rigidBodyRef: sharedBodyRe
             slideFadeRef: slideState.current.slideFadeRef,
         });
 
-        // Update slide state from hook
-        slideState.current.isSliding = slideResult.isSliding;
-        slideState.current.slideCooldown = slideResult.slideCooldown;
-        slideState.current.slideTimer = slideResult.slideTimer;
-        slideState.current.intendedSlideDuration = slideResult.intendedSlideDuration;
-        slideState.current.slideSoundRef = slideResult.slideSoundRef;
-        slideState.current.slideFadeRef = slideResult.slideFadeRef;
-
-        // Update React state for UI
-        if (slideResult.isSliding !== isSliding) {
-            isSliding = slideResult.isSliding;
-        }
-
-        // Mirror for collision handler
-        isSlidingRef.current = slideResult.isSliding;
+        // Update slideState ref from hook results (single source of truth)
+        slideState.current = {
+            isSliding: slideResult.isSliding,
+            slideCooldown: slideResult.slideCooldown,
+            slideTimer: slideResult.slideTimer,
+            intendedSlideDuration: slideResult.intendedSlideDuration,
+            slideSoundRef: slideResult.slideSoundRef,
+            slideFadeRef: slideResult.slideFadeRef,
+        };
 
         // 3. PASSIVE REGENERATION (Heals if not damaged for 5s)
         if (Date.now() - lastDamageTime.current > 5000 && playerHealth < 100) {
@@ -1025,12 +1005,12 @@ export default function PlayerController({sendUpdate, rigidBodyRef: sharedBodyRe
         // If running but velocity is low (blocked sideways), walk animation plays instead.
         const hSpeed = Math.sqrt(
             (Number.isFinite(currentVelocity.x) ? currentVelocity.x * currentVelocity.x : 0) +
-            (Number.isFinite(currentVelocity.z) ? currentVelocity.z * currentVelocity.z : 0)
+                (Number.isFinite(currentVelocity.z) ? currentVelocity.z * currentVelocity.z : 0)
         );
         hSpeedRef.current = Number.isFinite(hSpeed) ? hSpeed : 0; // Sync for animation speed in PlayerModel
         const ACTUAL_MOVE_THRESHOLD = 0.5; // m/s — below this, no walk/run animation
         const WALK_SPEED_THRESHOLD = WALK_SPEED * 0.6; // below this = walk, above = run
-        const actualMoving = hSpeed > ACTUAL_MOVE_THRESHOLD && currentlyGrounded && jumpPhase === "none";
+        const actualMoving = hSpeed > ACTUAL_MOVE_THRESHOLD && currentlyGrounded && jumpState.current.phase === "none";
         const actualWalking = actualMoving && hSpeed < WALK_SPEED_THRESHOLD;
         actualWalkingRef.current = actualWalking;
 
@@ -1046,7 +1026,7 @@ export default function PlayerController({sendUpdate, rigidBodyRef: sharedBodyRe
             travelDir = velDotForward >= 0 ? "for" : "bac";
         } else {
             // Fallback to moveDir when stationary
-            travelDir = moveDir;
+            travelDir = moveDirRef.current;
         }
 
         // Ground detection already calculated above
@@ -1064,9 +1044,6 @@ export default function PlayerController({sendUpdate, rigidBodyRef: sharedBodyRe
             delta,
         });
 
-        // Store jumpResult in ref for access in JSX
-        jumpResultRef.current = jumpResult;
-
         // Apply physics jump if triggered by hook
         if (jumpResult.applyPhysicsJump) {
             const safeCurVX = Number.isFinite(currentVelocity.x) ? currentVelocity.x : 0;
@@ -1074,24 +1051,11 @@ export default function PlayerController({sendUpdate, rigidBodyRef: sharedBodyRe
             rigidBodyRef.current.setLinvel({x: safeCurVX, y: jumpResult.physicsJumpVelocity, z: safeCurVZ}, true);
         }
 
-        // Increment jump transition ID if needed
-        if (jumpResult.jumpTransitionIdIncrement) {
-            jumpTransitionId += 1;
-        }
-
-        // Update jump count state from mutated state
-        if (jumpResult.jumpCount !== jumpCount) {
-            jumpCount = jumpResult.jumpCount;
-        }
-
-        // Update phase state from mutated state
-        if (jumpResult.jumpPhase !== jumpPhase) {
-            jumpPhase = jumpResult.jumpPhase;
-        }
+        // Jump state is mutated in place by useJumpController; jumpState.current is the single source of truth
+        // Note: jumpLock, physicsJumpTriggered, prevJumpingInput, jumpTimer are now in jumpState.current
 
         // Sync refs for footstep callback
-        currentPhaseRef.current = jumpResult.jumpPhase;
-        // Note: jumpLock, physicsJumpTriggered, prevJumpingInput, jumpTimer are now in jumpState.current
+        currentPhaseRef.current = jumpState.current.phase;
 
         // Apply Horizontal Velocity ONLY (preserve vertical velocity)
         // ADDITION: Apply and decay external forces (knockback)
@@ -1127,10 +1091,10 @@ export default function PlayerController({sendUpdate, rigidBodyRef: sharedBodyRe
 
         // Sync movement direction for animations with hysteresis
         // Use actual velocity-based state, not input-based state
-        if (actualMoving !== isMoving) isMoving = actualMoving;
-        if (actualWalking !== isWalking) isWalking = actualWalking;
+        if (actualMoving !== isMovingRef.current) isMovingRef.current = actualMoving;
+        if (actualWalking !== isWalkingRef.current) isWalkingRef.current = actualWalking;
         // Keep ref in sync for collision handler (avoids stale closure)
-        isSlidingRef.current = isSliding;
+        isSlidingRef.current = slideState.current.isSliding;
         // Propagate sliding state to physics body so TinCan can read it
         if (rigidBodyRef.current) {
             rigidBodyRef.current.userData = {...rigidBodyRef.current.userData, isSliding: isSlidingRef.current};
@@ -1148,7 +1112,7 @@ export default function PlayerController({sendUpdate, rigidBodyRef: sharedBodyRe
         // dot > 0.3 defines a VERY generous ~144-degree detection zone
         // We use a significant hysteresis (0.0 vs 0.3) so that once you start backing up,
         // it's very "sticky" and won't flip until you face almost sideways to the camera.
-        const dotThreshold = moveDir === "bac" ? -0.2 : 0.3;
+        const dotThreshold = moveDirRef.current === "bac" ? -0.2 : 0.3;
         const facingAwayFromCamera = meshForward.dot(camForward) > dotThreshold;
         const isInputBack = moveZ > 0.05;
         const shouldBackUp = isInputBack && facingAwayFromCamera;
@@ -1173,7 +1137,7 @@ export default function PlayerController({sendUpdate, rigidBodyRef: sharedBodyRe
             }
         }
 
-        if (currentMoveDir !== moveDir) moveDir = currentMoveDir;
+        if (currentMoveDir !== moveDirRef.current) moveDirRef.current = currentMoveDir;
 
         // --- NETWORKING: BROADCAST INPUT & POSITION — Delegated to NetworkBroadcaster ---
         const networkResult = stepNetwork({
@@ -1189,8 +1153,8 @@ export default function PlayerController({sendUpdate, rigidBodyRef: sharedBodyRe
                 dash: dashInput,
                 slide: slidingInput,
                 moving,
-                moveDir: currentMoveDir,
-                jumpPhase,
+                moveDir: moveDirRef.current,
+                jumpPhase: jumpState.current.phase,
             },
             rotationY: cameraState.current.smoothRotY,
             facingRot: targetRotationY.current,
@@ -1246,29 +1210,47 @@ export default function PlayerController({sendUpdate, rigidBodyRef: sharedBodyRe
             },
         });
 
-        // Apply camera position from CameraController result
-        if (!isNaN(cameraResult.cameraPos.x) && !isNaN(cameraResult.cameraPos.y) && !isNaN(cameraResult.cameraPos.z)) {
-            camera.position.copy(cameraResult.cameraPos);
+        const camPos = cameraResult.cameraPos;
+        const lookTarget = cameraResult.lookTarget;
+        const camPosFinite =
+            Number.isFinite(camPos.x) && Number.isFinite(camPos.y) && Number.isFinite(camPos.z);
+        const lookTargetFinite =
+            Number.isFinite(lookTarget.x) && Number.isFinite(lookTarget.y) && Number.isFinite(lookTarget.z);
 
-            // Hide player model if camera is squished against the wall
+        if (camPosFinite && lookTargetFinite) {
+            camera.position.copy(camPos);
+
+            if (!isFiniteQuaternion(camera.quaternion) || !isFiniteMatrix4(camera.matrixWorld)) {
+                camera.quaternion.identity();
+                camera.scale.set(1, 1, 1);
+                camera.updateMatrixWorld(true);
+            }
+
+            camera.lookAt(lookTarget.x, lookTarget.y, lookTarget.z);
+
+            if (!isFiniteQuaternion(camera.quaternion)) {
+                camera.quaternion.identity();
+                camera.updateMatrixWorld(true);
+            }
+
             if (playerGroupRef.current) {
                 playerGroupRef.current.visible = cameraResult.playerVisible;
             }
+        } else if (!isFiniteQuaternion(camera.quaternion) || !isFiniteMatrix4(camera.matrixWorld)) {
+            camera.quaternion.identity();
+            camera.scale.set(1, 1, 1);
+            if (!camPosFinite) camera.position.set(0, 100, 12);
+            camera.updateMatrixWorld(true);
         }
-
-        // Look past the shoulder into the distance so the crosshair points at the world
-        // Use lookTarget from CameraController (computed from smoothedTarget = player position)
-        // NOT from cameraPos (which would orbit around world origin)
-        camera.lookAt(cameraResult.lookTarget);
 
         // Track World Velocity for Newtonian Prediction
         const currentVel = rigidBodyRef.current.linvel();
         worldVelocityRef.current.set(currentVel.x, currentVel.y, currentVel.z);
 
         // Memory: Save velocity from frame BEFORE impact
-        if (isSliding && !preImpactVelocity.current.lengthSq()) {
+        if (slideState.current.isSliding && !preImpactVelocity.current.lengthSq()) {
             preImpactVelocity.current.copy(worldVelocityRef.current);
-        } else if (!isSliding) {
+        } else if (!slideState.current.isSliding) {
             preImpactVelocity.current.set(0, 0, 0);
         }
 
@@ -1406,32 +1388,32 @@ export default function PlayerController({sendUpdate, rigidBodyRef: sharedBodyRe
                 </CapsuleCollider>
 
                 <group ref={playerGroupRef} name="localPlayer" position={[0, -2.5, 0]}>
-                    {dashResult.isDashingVisual ? (
+                    {dashState.current.isDashingVisual ? (
                         <PlayerModel
                             isMoving={true}
                             moveDir="for"
-                            jumpPhase={jumpPhase}
+                            jumpPhase={jumpState.current.phase}
                             isSprinting={true}
                             isSliding={false}
                             hSpeed={0}
                             onFootstep={playFootstep}
                             config={animConfig}
-                            jumpTransitionId={jumpTransitionId}
+                            jumpTransitionId={jumpTransitionIdRef.current}
                         />
                     ) : (
                         <PlayerModel
-                            isMoving={jumpPhase === "none" ? isMoving : true}
-                            moveDir={jumpPhase === "none" ? moveDir : jumpResultRef.current.jumpLock?.dir ?? "for"}
-                            jumpPhase={jumpPhase}
+                            isMoving={jumpState.current.phase === "none" ? isMovingRef.current : true}
+                            moveDir={jumpState.current.phase === "none" ? moveDirRef.current : jumpState.current.jumpLock?.dir ?? "for"}
+                            jumpPhase={jumpState.current.phase}
                             isSprinting={
-                                jumpPhase === "none" ? !isWalking : jumpResultRef.current.jumpLock?.sprint ?? false
+                                jumpState.current.phase === "none" ? !isWalkingRef.current : jumpState.current.jumpLock?.sprint ?? false
                             }
                             isSliding={slideState.current.isSliding}
                             hSpeed={hSpeedRef.current}
                             onFootstep={playFootstep}
                             config={animConfig}
-                            jumpTransitionId={jumpTransitionId}
-                            jumpResultRef={jumpResultRef}
+                            jumpTransitionId={jumpTransitionIdRef.current}
+                            jumpResultRef={jumpState}
                         />
                     )}
                 </group>
