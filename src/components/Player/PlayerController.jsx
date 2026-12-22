@@ -65,21 +65,6 @@ function footstepRate(hSpeed, referenceSpeed) {
     return Math.max(0.5, Math.min(2.0, r));
 }
 
-// P1-#9: teleport targets must be finite + inside the world.
-const TELEPORT_BOUNDS = {x: 290, yMin: -50, yMax: 400, z: 290};
-function sanitizeTeleportTarget(t) {
-    if (!t) return null;
-    const x = Number(t.x),
-        y = Number(t.y),
-        z = Number(t.z);
-    if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z)) return null;
-    return {
-        x: Math.max(-TELEPORT_BOUNDS.x, Math.min(TELEPORT_BOUNDS.x, x)),
-        y: Math.max(TELEPORT_BOUNDS.yMin, Math.min(TELEPORT_BOUNDS.yMax, y)),
-        z: Math.max(-TELEPORT_BOUNDS.z, Math.min(TELEPORT_BOUNDS.z, z)),
-    };
-}
-
 // P1-#11: sanitize a live Rapier translation proxy into plain numbers.
 function snapTranslation(t) {
     try {

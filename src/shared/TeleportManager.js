@@ -12,9 +12,6 @@ const PLATFORM_ZONES = [
     {cx: 0, cz: -22.5, rx: 12, rz: 15},
 ];
 const SAFE_DIST = 22;
-const CENTER_ZONE_X = 45;
-const CENTER_ZONE_Z_MIN = -75;
-const CENTER_ZONE_Z_MAX = 30;
 const TELEPORT_CONFIRM_DIST = 0.5;
 
 /**

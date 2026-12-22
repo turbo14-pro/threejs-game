@@ -21,3 +21,7 @@
 - [mainmenu-html-duplication-fix] MainMenu HTML duplication fix: Added key={page} prop to GlassPanel component to force React to unmount old content and mount new content when switching pages. This prevents HTML overlap/duplication issues with semi-transparent glass material. Build and 644 tests pass.
 
 - [movement-unification-plan] Unify baseGame.js + CharacterControl.js into src/shared/movement.js (pure JS, no Three.js); server imports from movement.js; delete both shallow modules; unify constants into PLAYER_BASELINE. Plan stored at .agents/docs/architecture/plan.md
+
+- [updated-architecture-audit] Updated architecture audit completed after movement unification. Remaining candidates: PlayerController.jsx inline systems (Strong), RemotePlayer.jsx server config import (Strong), useGameStore.js god object (Speculative), CollisionHandler.js seam clarity (Speculative). Report at C:\Users\theda\AppData\Local\Temp\architecture-review-20261222-updated.html
+
+- [playercontroller-extraction-plan] Updated planning docs for PlayerController.jsx inline system extraction. Plan: extract TeleportManager, GroundProbe, KnockbackApplier, AnimationState as pure JS modules; PlayerController becomes thin orchestrator. 6-batch TDD plan at .agents/docs/architecture/plan.md
