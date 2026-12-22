@@ -10,7 +10,7 @@ import {PLAYER_BASELINE, getMaxJumps, getPowerUpEffect, getActionIntensity} from
 import {setLocalPlayerWorldPos, setLocalPlayerWorldVel} from "../World/items/PowerUpCoin.jsx";
 import {damageBot, applyBotKnockback, getBotVelocity} from "./botRegistry.js";
 import {BOT_COMBAT} from "./BotAI.jsx";
-import {computeVelocity, getWalkSpeed, getSprintSpeed} from "../../shared/characterControl.js";
+import {computeVelocity, getWalkSpeed, getSprintSpeed} from "../../shared/movement.js";
 import {useDashController} from "../../shared/useDashController.js";
 import {useJumpController} from "../../shared/useJumpController.js";
 import {useSlideController} from "../../shared/useSlideController.js";

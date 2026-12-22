@@ -4,7 +4,7 @@
  * Shared between client (PlayerController) and server (physics-worker for bots/TinCans)
  */
 
-import {resolveImpact} from "./characterControl.js";
+import {resolveImpact} from "./movement.js";
 
 const SLIDE_COOLDOWN_BASE = 0.3; // seconds
 const IMPACT_TRACKER_WINDOW = 2000; // ms

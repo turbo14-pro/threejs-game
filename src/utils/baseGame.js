@@ -21,4 +21,4 @@ export {
     applySlide,
     applyKnockback,
     resolveImpact,
-} from "../shared/characterControl.js";
+} from "../shared/movement.js";
