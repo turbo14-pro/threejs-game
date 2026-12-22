@@ -1,4 +1,4 @@
 # Quirks
 
-Project-specific weirdness — the non-obvious stuff.
+- Project-specific weirdness — the non-obvious stuff.
 

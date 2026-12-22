@@ -7,13 +7,14 @@
 const DEFAULT_ZOOM = 12;
 const TARGET_Y_OFFSET = 1;
 const LOOK_DISTANCE = 100;
-const SHOULDER_OFFSET_DEG = -10; // 5° right for over-the-shoulder feel
+const SHOULDER_OFFSET_DEG = -10;
 const TOUCH_AUTO_RETURN_MS = 3000;
 const CAMERA_SMOOTH_ROT = 20;
 const CAMERA_SMOOTH_ZOOM = 15;
 const CAMERA_COLLISION_RECOVER = 12;
 const CAMERA_COLLISION_EASE_IN = 10;
 const MIN_CAMERA_DIST = 0.1;
+const MAX_FRAME_DELTA = 0.1;
 const PLAYER_VISIBLE_THRESHOLD = 1.2;
 
 /**
@@ -32,6 +33,8 @@ export function createInitialCameraState() {
         smoothedTarget: {x: 0, y: 0, z: 0},
         cameraShape: null,
         sweepRadius: 0.5,
+        lastGoodCameraPos: null,
+        lastGoodLookTarget: null,
     };
 }
 
@@ -46,21 +49,25 @@ export function createInitialCameraState() {
  * @param {boolean} [input.isTouchDevice] - Touch device flag
  */
 export function updateCameraInput(cameraState, input) {
-    if (input.rotationY !== undefined) {
-        cameraState.smoothRotY += input.rotationY;
-    }
-    if (input.rotationX !== undefined) {
-        cameraState.smoothRotX = Math.max(
-            -Math.PI / 3,
-            Math.min(Math.PI / 4, cameraState.smoothRotX + input.rotationX)
-        );
-    }
-    if (input.zoomDelta !== undefined) {
-        cameraState.intendedZoom = Math.max(2, Math.min(25, cameraState.intendedZoom + input.zoomDelta));
+    const dYaw = Number.isFinite(input.rotationY) ? input.rotationY : 0;
+    const dPitch = Number.isFinite(input.rotationX) ? input.rotationX : 0;
+    const dZoom = Number.isFinite(input.zoomDelta) ? input.zoomDelta : 0;
+    const dPinch = Number.isFinite(input.pinchDelta) ? input.pinchDelta : 0;
+
+    // Recover state that a previous non-finite delta may have poisoned.
+    if (!Number.isFinite(cameraState.smoothRotY)) cameraState.smoothRotY = 0;
+    if (!Number.isFinite(cameraState.smoothRotX)) cameraState.smoothRotX = 0;
+    if (!Number.isFinite(cameraState.intendedZoom)) cameraState.intendedZoom = DEFAULT_ZOOM;
+
+    cameraState.smoothRotY += dYaw;
+    cameraState.smoothRotX = Math.max(-Math.PI / 3, Math.min(Math.PI / 4, cameraState.smoothRotX + dPitch));
+
+    if (Number.isFinite(input.zoomDelta)) {
+        cameraState.intendedZoom = Math.max(2, Math.min(25, cameraState.intendedZoom + dZoom));
         cameraState.lastPinchTime = Date.now();
     }
-    if (input.pinchDelta !== undefined) {
-        cameraState.intendedZoom = Math.max(2, Math.min(25, cameraState.intendedZoom + input.pinchDelta));
+    if (Number.isFinite(input.pinchDelta)) {
+        cameraState.intendedZoom = Math.max(2, Math.min(25, cameraState.intendedZoom + dPinch));
         cameraState.lastPinchTime = Date.now();
     }
     if (input.isTouchDevice !== undefined) {
@@ -91,18 +98,31 @@ export function stepCamera(params) {
         DEFAULT_ZOOM: defaultZoom = DEFAULT_ZOOM,
     } = params;
 
+    // A NaN/Infinity/zero/huge delta poisons damp() and the smoothed camera state
+    // permanently. Clamp to a sane range and fall back to a fixed step.
+    let frameDelta = Number(delta);
+    if (!Number.isFinite(frameDelta) || frameDelta <= 0) frameDelta = 1 / 60;
+    frameDelta = Math.min(frameDelta, MAX_FRAME_DELTA);
+
     // 1. Smooth the raw inputs
     const rawRotY = Number.isFinite(rotationY) ? rotationY : 0;
     const rawRotX = Number.isFinite(rotationX) ? rotationX : 0;
     const rawZoom = Number.isFinite(cameraState.intendedZoom) ? cameraState.intendedZoom : defaultZoom;
 
-    cameraState.smoothRotY = damp(cameraState.smoothRotY, rawRotY, CAMERA_SMOOTH_ROT, delta);
-    cameraState.smoothRotX = damp(cameraState.smoothRotX, rawRotX, CAMERA_SMOOTH_ROT, delta);
-    cameraState.smoothZoom = damp(cameraState.smoothZoom, rawZoom, CAMERA_SMOOTH_ZOOM, delta);
+    // Recover state a previous non-finite frame may have poisoned.
+    if (!Number.isFinite(cameraState.smoothRotY)) cameraState.smoothRotY = rawRotY;
+    if (!Number.isFinite(cameraState.smoothRotX)) cameraState.smoothRotX = rawRotX;
+    if (!Number.isFinite(cameraState.smoothZoom)) cameraState.smoothZoom = rawZoom;
+    if (!Number.isFinite(cameraState.currentZoom)) cameraState.currentZoom = defaultZoom;
+    if (!Number.isFinite(cameraState.intendedZoom)) cameraState.intendedZoom = rawZoom;
+
+    cameraState.smoothRotY = damp(cameraState.smoothRotY, rawRotY, CAMERA_SMOOTH_ROT, frameDelta);
+    cameraState.smoothRotX = damp(cameraState.smoothRotX, rawRotX, CAMERA_SMOOTH_ROT, frameDelta);
+    cameraState.smoothZoom = damp(cameraState.smoothZoom, rawZoom, CAMERA_SMOOTH_ZOOM, frameDelta);
 
     // 2. Touch auto-return: after 3s of no pinch/scroll on touch devices, drift back to default
     if (cameraState.isTouchDevice && Date.now() - cameraState.lastPinchTime > TOUCH_AUTO_RETURN_MS) {
-        cameraState.intendedZoom = damp(cameraState.intendedZoom, defaultZoom, 2, delta);
+        cameraState.intendedZoom = damp(cameraState.intendedZoom, defaultZoom, 2, frameDelta);
         cameraState.smoothZoom = cameraState.intendedZoom;
     }
 
@@ -118,18 +138,28 @@ export function stepCamera(params) {
 
     const rayDirection = vec3Normalize({...cameraOffset});
 
-    // 4. Define the Ray Origin (Target Point) with smoothing
-    if (!cameraState.smoothedTarget) {
-        cameraState.smoothedTarget = {...playerPos};
+    // 4. Define the Ray Origin (Target Point) with smoothing. A non-finite
+    // playerPos must not be written into smoothedTarget: vec3Lerp would then
+    // poison the target forever and every downstream camera transform would be
+    // non-finite (the AudioListener throws on the resulting NaN ramp).
+    const px = Number(playerPos?.x);
+    const py = Number(playerPos?.y);
+    const pz = Number(playerPos?.z);
+    const hasFinitePlayerPos = Number.isFinite(px) && Number.isFinite(py) && Number.isFinite(pz);
+    const target = cameraState.smoothedTarget;
+    const targetIsFinite =
+        Number.isFinite(target.x) && Number.isFinite(target.y) && Number.isFinite(target.z);
+
+    if (targetIsFinite) {
+        if (hasFinitePlayerPos) {
+            const currentTarget = {x: px, y: py + TARGET_Y_OFFSET, z: pz};
+            cameraState.smoothedTarget = vec3Lerp(target, currentTarget, 1 - Math.exp(-15 * frameDelta));
+        }
+    } else {
+        cameraState.smoothedTarget = hasFinitePlayerPos
+            ? {x: px, y: py + TARGET_Y_OFFSET, z: pz}
+            : {x: 0, y: TARGET_Y_OFFSET, z: 0};
     }
-
-    const currentTarget = {
-        x: playerPos.x,
-        y: playerPos.y + TARGET_Y_OFFSET,
-        z: playerPos.z,
-    };
-
-    cameraState.smoothedTarget = vec3Lerp(cameraState.smoothedTarget, currentTarget, 1 - Math.exp(-15 * delta));
 
     const rayOrigin = cameraState.smoothedTarget;
 
@@ -143,10 +173,9 @@ export function stepCamera(params) {
 
         const shapeRotation = {w: 1.0, x: 0.0, y: 0.0, z: 0.0};
         const shapeVelocity = {x: rayDirection.x, y: rayDirection.y, z: rayDirection.z};
-        const collisionOrigin = {x: playerPos.x, y: playerPos.y + TARGET_Y_OFFSET, z: playerPos.z};
-
+        const castOrigin = hasFinitePlayerPos ? {x: px, y: py + TARGET_Y_OFFSET, z: pz} : rayOrigin;
         const hit = castShape.cast(
-            collisionOrigin,
+            castOrigin,
             shapeRotation,
             shapeVelocity,
             cameraState.cameraShape,
@@ -171,6 +200,7 @@ export function stepCamera(params) {
 
     // Hard clamp to ensure the camera doesn't flip through the target
     maxSafeDist = Math.max(MIN_CAMERA_DIST, maxSafeDist);
+    if (!Number.isFinite(maxSafeDist)) maxSafeDist = cameraState.smoothZoom;
 
     // 6. Rubber-band interpolation of the ACTUAL zoom distance
     if (!Number.isFinite(cameraState.currentZoom)) {
@@ -179,14 +209,14 @@ export function stepCamera(params) {
 
     if (cameraState.currentZoom > maxSafeDist) {
         // Collision detected — ease inward gradually
-        cameraState.currentZoom = damp(cameraState.currentZoom, maxSafeDist, CAMERA_COLLISION_EASE_IN, delta);
+        cameraState.currentZoom = damp(cameraState.currentZoom, maxSafeDist, CAMERA_COLLISION_EASE_IN, frameDelta);
     } else {
         // Path is clear — recover toward intended zoom
         cameraState.currentZoom = damp(
             cameraState.currentZoom,
             cameraState.intendedZoom,
             CAMERA_COLLISION_RECOVER,
-            delta
+            frameDelta
         );
         // Also clamp to maxSafeDist so we never go through geometry
         cameraState.currentZoom = Math.min(cameraState.currentZoom, maxSafeDist);
@@ -203,6 +233,28 @@ export function stepCamera(params) {
     // 8. Look past the shoulder into the distance
     const lookDir = vec3ApplyAxisAngle(rayDirection, upAxis, SHOULDER_OFFSET_DEG * (Math.PI / 180));
     const lookTarget = vec3Add(rayOrigin, vec3Scale(lookDir, -LOOK_DISTANCE));
+
+    const cameraPosFinite =
+        Number.isFinite(cameraPos.x) && Number.isFinite(cameraPos.y) && Number.isFinite(cameraPos.z);
+    const lookTargetFinite =
+        Number.isFinite(lookTarget.x) && Number.isFinite(lookTarget.y) && Number.isFinite(lookTarget.z);
+
+    if (cameraPosFinite && lookTargetFinite) {
+        cameraState.lastGoodCameraPos = cameraPos;
+        cameraState.lastGoodLookTarget = lookTarget;
+    } else {
+        // Unreachable after sanitization, but never hand a non-finite transform
+        // to the renderer: reuse the last good camera pose instead.
+        const fallbackPos = cameraState.lastGoodCameraPos || {x: 0, y: 100, z: 12};
+        const fallbackLook = cameraState.lastGoodLookTarget || {x: 0, y: 101, z: 0};
+        return {
+            cameraPos: {...fallbackPos},
+            lookTarget: {...fallbackLook},
+            zoom: cameraState.currentZoom,
+            cameraState,
+            playerVisible: cameraState.currentZoom > PLAYER_VISIBLE_THRESHOLD,
+        };
+    }
 
     // 9. Player visibility (hide if camera squished)
     const playerVisible = cameraState.currentZoom > PLAYER_VISIBLE_THRESHOLD;

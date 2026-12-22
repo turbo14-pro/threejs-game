@@ -4,6 +4,7 @@ import * as THREE from "three";
 import {KeyboardControls} from "@react-three/drei";
 import MainMenu from "./components/UI/MainMenu.jsx";
 import HUD from "./components/UI/HUD.jsx";
+import PauseMenu from "./components/UI/PauseMenu.jsx";
 import GameCanvas from "./components/GameCanvas.jsx";
 import {useGameStore, getShadowMapType} from "./store/useGameStore.js";
 import {useNetworking} from "./hooks/useNetworking.js";
@@ -40,9 +41,15 @@ function ShadowUpdater() {
     return null;
 }
 
-export default function App() {
+function Menus() {
     const gameState = useGameStore((state) => state.game.state);
+
+    return <>{gameState === "MENU" && <MainMenu />}</>;
+}
+
+export default function App() {
     const {sendUpdate} = useNetworking();
+    const gameState = useGameStore((state) => state.game.state);
 
     useEffect(() => {
         const handleKeyDown = (e) => {
@@ -76,9 +83,8 @@ export default function App() {
     return (
         <KeyboardControls map={map}>
             <div style={{width: "100vw", height: "100vh", position: "relative"}}>
-                {gameState === "MENU" && <MainMenu />}
-                {gameState === "PLAYING" && <HUD />}
                 <NetworkStatus />
+                {gameState === "PLAYING" && <HUD />}
 
                 <Canvas
                     id="game-canvas"
@@ -90,6 +96,8 @@ export default function App() {
                         <ShadowUpdater />
                         <color attach="background" args={["#958164"]} />
                         <fogExp2 attach="fog" args={["#6b8fc7", 0.0035]} />
+                        <Menus />
+                        <PauseMenu />
                         <GameCanvas sendUpdate={sendUpdate} />
                     </Suspense>
                 </Canvas>

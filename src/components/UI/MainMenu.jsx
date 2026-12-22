@@ -68,7 +68,7 @@ export default function MainMenu() {
     };
 
     return (
-        <GlassPanel isOpen={true} width={4.5} height={3.5} distance={3.5} tiltIntensity={12}>
+        <GlassPanel isOpen={true} width={4.5} height={3.5} distance={5} tiltIntensity={22} key={page}>
             {page === "START" && (
                 <>
                     <h1 className="menu__title">FOOD FRENZY</h1>
@@ -97,38 +97,38 @@ export default function MainMenu() {
                                     <span className="menu__username-status">
                                         {usernameError ? (
                                             <AlertCircle
-                                                    size={16}
-                                                    strokeWidth={2}
-                                                    className="menu__username-status--error"
-                                                />
-                                            ) : usernameValid ? (
-                                                <CheckCircle
-                                                    size={16}
-                                                    strokeWidth={2}
-                                                    className="menu__username-status--valid"
-                                                />
-                                            ) : null}
-                                        </span>
-                                    )}
-                                </div>
-                                {usernameError && <span className="menu__username-error">{usernameError}</span>}
+                                                size={16}
+                                                strokeWidth={2}
+                                                className="menu__username-status--error"
+                                            />
+                                        ) : usernameValid ? (
+                                            <CheckCircle
+                                                size={16}
+                                                strokeWidth={2}
+                                                className="menu__username-status--valid"
+                                            />
+                                        ) : null}
+                                    </span>
+                                )}
                             </div>
-                            <button
-                                className="menu__button"
-                                onClick={handleStartGame}
-                                disabled={isLoading || !usernameValid}>
-                                <Play size={20} strokeWidth={2} />
-                                <span className="menu__button-name">{isLoading ? "LOADING..." : "START GAME"}</span>
-                            </button>
-                            <button className="menu__button" onClick={() => setPage("OPTIONS")}>
-                                <Settings size={20} strokeWidth={2} />
-                                <span className="menu__button-name">OPTIONS</span>
-                            </button>
+                            {usernameError && <span className="menu__username-error">{usernameError}</span>}
                         </div>
-                    </>
-                )}
+                        <button
+                            className="menu__button"
+                            onClick={handleStartGame}
+                            disabled={isLoading || !usernameValid}>
+                            <Play size={20} strokeWidth={2} />
+                            <span className="menu__button-name">{isLoading ? "LOADING..." : "START GAME"}</span>
+                        </button>
+                        <button className="menu__button" onClick={() => setPage("OPTIONS")}>
+                            <Settings size={20} strokeWidth={2} />
+                            <span className="menu__button-name">OPTIONS</span>
+                        </button>
+                    </div>
+                </>
+            )}
 
-                {page === "OPTIONS" && <Options onBack={() => setPage("START")} />}
+            {page === "OPTIONS" && <Options onBack={() => setPage("START")} />}
         </GlassPanel>
     );
 }

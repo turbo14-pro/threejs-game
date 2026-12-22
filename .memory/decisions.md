@@ -1,6 +1,6 @@
 # Decisions
 
-Architectural commitments made in this project.
+- Architectural commitments made in this project.
 
 
 - [skin-materials-audit] Skin materials audit completed: Three skins (avo, egg, hdog) use GLB files with consistent material processing via applyCharacterMaterials() adding rim lighting. Materials are cloned and processed uniformly across all skins.
@@ -11,4 +11,13 @@ Architectural commitments made in this project.
 
 - [fix-require-esm-module] Fixed require() in ESM module: replaced require("../../utils/bumpMapUtils").BumpMapPresets with directly imported BumpMapPresets object. Error "require is not defined" resolved while preserving all bump map functionality.
 
-- [final-fix-bump-map-imports] Final fix: Added BumpMapPresets to the import statement from "../../utils/bumpMapUtils" in PlayerModel.jsx. This resolves the "BumpMapPresets is not defined" error. All three previous errors (applyBumpMapToMaterial, require, BumpMapPresets) are now fixed. Material-name targeting works: egg.shell→eggShell preset, avo.dark→avoSkin preset.
+
+- [glasspanel-tilt-final-summary] GlassPanel tilt fix complete: All 5 requirements verified - camera-relative tilt via cameraWorldQuaternion.multiply, continuous tilt via lastPointerPosition state, hover reduction to 5deg via effectiveTiltIntensity, gentle lerp via tiltSpeed, build and 644 tests pass.
+
+- [pause-resume-fix] Fixed resume gameplay issue in PauseMenu.jsx by implementing original handleResume logic from commit 09b2396. The key fix is calling store.triggerWorldReset() which increments teleportCount to prevent player clones on resume.
+
+- [glasspanel-camera-tilt-fix] GlassPanel tilt/camera fix: Added camera local space transformation for tilt quaternion. Changed tilt application to transform from world space to camera local space by inverting camera quaternion and multiplying tilt quaternion by it. This ensures panel always faces camera regardless of player rotation. Build and 644 tests pass.
+
+- [mainmenu-html-duplication-fix] MainMenu HTML duplication fix: Added key={page} prop to GlassPanel component to force React to unmount old content and mount new content when switching pages. This prevents HTML overlap/duplication issues with semi-transparent glass material. Build and 644 tests pass.
+
+- [movement-unification-plan] Unify baseGame.js + CharacterControl.js into src/shared/movement.js (pure JS, no Three.js); server imports from movement.js; delete both shallow modules; unify constants into PLAYER_BASELINE. Plan stored at .agents/docs/architecture/plan.md

@@ -113,7 +113,9 @@ export function useSlideController({
                 // Rapid fade: drop volume by ~5 per second (0.05 per 10ms frame)
                 const cur = Number.isFinite(state.slideSoundRef.volume) ? state.slideSoundRef.volume : 1.0;
                 const next = Math.max(0, cur - 6 * delta);
-                state.slideSoundRef.volume = next;
+                if (Number.isFinite(next)) {
+                    state.slideSoundRef.volume = next;
+                }
 
                 if (next <= 0.01) {
                     // Defer the detach — an inline parent.remove() here splices

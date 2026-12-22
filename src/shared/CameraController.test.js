@@ -1,3 +1,4 @@
+import {describe, expect, test, vi} from "vitest";
 import {createInitialCameraState, stepCamera, updateCameraInput} from "./CameraController.js";
 
 describe("CameraController", () => {
@@ -152,6 +153,82 @@ describe("CameraController", () => {
 
         const result = stepCamera(params);
         expect(result.zoom).toBe(12); // Reset to default
+    });
+
+    test("stepCamera ignores non-finite playerPos without poisoning state", () => {
+        const state = createInitialCameraState();
+        const cast = createMockCastShape(null);
+
+        stepCamera({...defaultParams, cameraState: state, playerPos: {x: NaN, y: 0, z: 0}, castShape: cast});
+        expect(Number.isFinite(state.smoothedTarget.x)).toBe(true);
+        expect(Number.isFinite(state.smoothedTarget.y)).toBe(true);
+        expect(Number.isFinite(state.smoothedTarget.z)).toBe(true);
+
+        const recovered = stepCamera({
+            ...defaultParams,
+            cameraState: state,
+            playerPos: {x: 5, y: 2, z: 5},
+            castShape: cast,
+        });
+        expect(Number.isFinite(recovered.cameraPos.x)).toBe(true);
+        expect(Number.isFinite(recovered.cameraPos.y)).toBe(true);
+        expect(Number.isFinite(recovered.cameraPos.z)).toBe(true);
+        expect(Number.isFinite(recovered.lookTarget.x)).toBe(true);
+        expect(Number.isFinite(recovered.lookTarget.y)).toBe(true);
+        expect(Number.isFinite(recovered.lookTarget.z)).toBe(true);
+    });
+
+    test("stepCamera returns a finite pose for Infinity playerPos", () => {
+        const state = createInitialCameraState();
+        const result = stepCamera({
+            ...defaultParams,
+            cameraState: state,
+            playerPos: {x: Infinity, y: 0, z: 0},
+            castShape: createMockCastShape(null),
+        });
+        expect(Number.isFinite(result.cameraPos.x)).toBe(true);
+        expect(Number.isFinite(result.cameraPos.y)).toBe(true);
+        expect(Number.isFinite(result.cameraPos.z)).toBe(true);
+        expect(Number.isFinite(result.lookTarget.x)).toBe(true);
+        expect(Number.isFinite(result.lookTarget.y)).toBe(true);
+        expect(Number.isFinite(result.lookTarget.z)).toBe(true);
+    });
+
+    test("stepCamera recovers from a non-finite delta", () => {
+        const state = createInitialCameraState();
+        const cast = createMockCastShape(null);
+
+        stepCamera({...defaultParams, cameraState: state, delta: NaN, castShape: cast});
+        expect(Number.isFinite(state.smoothRotY)).toBe(true);
+        expect(Number.isFinite(state.smoothRotX)).toBe(true);
+        expect(Number.isFinite(state.smoothedTarget.x)).toBe(true);
+
+        const recovered = stepCamera({...defaultParams, cameraState: state, delta: 1 / 60, castShape: cast});
+        expect(Number.isFinite(recovered.cameraPos.x)).toBe(true);
+        expect(Number.isFinite(recovered.lookTarget.z)).toBe(true);
+    });
+
+    test("stepCamera recovers a poisoned smoothedTarget", () => {
+        const state = createInitialCameraState();
+        state.smoothedTarget = {x: NaN, y: NaN, z: NaN};
+
+        const result = stepCamera({
+            ...defaultParams,
+            cameraState: state,
+            playerPos: {x: 3, y: 2, z: 4},
+            castShape: createMockCastShape(null),
+        });
+        expect(Number.isFinite(state.smoothedTarget.x)).toBe(true);
+        expect(Number.isFinite(result.cameraPos.x)).toBe(true);
+        expect(Number.isFinite(result.lookTarget.z)).toBe(true);
+    });
+
+    test("updateCameraInput ignores non-finite rotation/zoom deltas", () => {
+        const state = createInitialCameraState();
+        updateCameraInput(state, {rotationY: NaN, rotationX: Infinity, zoomDelta: NaN, pinchDelta: NaN});
+        expect(Number.isFinite(state.smoothRotY)).toBe(true);
+        expect(Number.isFinite(state.smoothRotX)).toBe(true);
+        expect(Number.isFinite(state.intendedZoom)).toBe(true);
     });
 
     test("stepCamera smooths rotation toward target", () => {

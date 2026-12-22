@@ -67,7 +67,7 @@ describe("GlassPanel - Enter/Exit Animations", () => {
     it("animates scale and opacity on open", () => {
         const {rerender} = render(<GlassPanel isOpen={false} />);
         expect(rerender).toBeDefined();
-        
+
         rerender(<GlassPanel isOpen={true} />);
         expect(rerender).toBeDefined();
     });
@@ -75,7 +75,7 @@ describe("GlassPanel - Enter/Exit Animations", () => {
     it("animates scale and opacity on close", () => {
         const {rerender} = render(<GlassPanel isOpen={true} />);
         expect(rerender).toBeDefined();
-        
+
         rerender(<GlassPanel isOpen={false} />);
         expect(rerender).toBeDefined();
     });

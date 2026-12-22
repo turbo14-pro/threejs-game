@@ -1212,8 +1212,7 @@ export default function PlayerController({sendUpdate, rigidBodyRef: sharedBodyRe
 
         const camPos = cameraResult.cameraPos;
         const lookTarget = cameraResult.lookTarget;
-        const camPosFinite =
-            Number.isFinite(camPos.x) && Number.isFinite(camPos.y) && Number.isFinite(camPos.z);
+        const camPosFinite = Number.isFinite(camPos.x) && Number.isFinite(camPos.y) && Number.isFinite(camPos.z);
         const lookTargetFinite =
             Number.isFinite(lookTarget.x) && Number.isFinite(lookTarget.y) && Number.isFinite(lookTarget.z);
 
@@ -1403,10 +1402,16 @@ export default function PlayerController({sendUpdate, rigidBodyRef: sharedBodyRe
                     ) : (
                         <PlayerModel
                             isMoving={jumpState.current.phase === "none" ? isMovingRef.current : true}
-                            moveDir={jumpState.current.phase === "none" ? moveDirRef.current : jumpState.current.jumpLock?.dir ?? "for"}
+                            moveDir={
+                                jumpState.current.phase === "none"
+                                    ? moveDirRef.current
+                                    : jumpState.current.jumpLock?.dir ?? "for"
+                            }
                             jumpPhase={jumpState.current.phase}
                             isSprinting={
-                                jumpState.current.phase === "none" ? !isWalkingRef.current : jumpState.current.jumpLock?.sprint ?? false
+                                jumpState.current.phase === "none"
+                                    ? !isWalkingRef.current
+                                    : jumpState.current.jumpLock?.sprint ?? false
                             }
                             isSliding={slideState.current.isSliding}
                             hSpeed={hSpeedRef.current}

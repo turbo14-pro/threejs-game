@@ -17,7 +17,7 @@ import "./GlassPanel.css";
  * - maxWidth?: number - Maximum panel width (default: 6)
  * - maxHeight?: number - Maximum panel height (default: 8)
  * - borderRadius?: number - Border radius in world units (default: 0.15)
- * - distance?: number - Distance from camera (default: 3)
+ * - distance?: number - Distance from camera (default: 5)
  * - tiltIntensity?: number - Mouse/gyro tilt intensity in degrees (default: 15)
  * - tiltSpeed?: number - Tilt transition speed (default: 0.1)
  * - enableFloat?: boolean - Enable subtle floating animation when idle (default: true)
@@ -33,7 +33,7 @@ export default function GlassPanel({
     maxWidth = 6,
     maxHeight = 8,
     _borderRadius = 0.15,
-    distance = 3,
+    distance = 5,
     tiltIntensity = 15,
     tiltSpeed = 0.1,
     enableFloat = true,
@@ -42,35 +42,43 @@ export default function GlassPanel({
 }) {
     const {camera, gl} = useThree();
     const panelRef = useRef(null);
-    const contentRef = useRef(null);
     const groupRef = useRef(null);
+    const contentGroupRef = useRef(null);
 
     // State for tilt
-    const [targetRotation, setTargetRotation] = useState({x: 0, y: 0});
+    const [targetRotation, setTargetRotation] = useState({x: 0, y: 0, baseX: 0, baseY: 0});
     const [currentRotation, setCurrentRotation] = useState({x: 0, y: 0});
     const [isHovering, setIsHovering] = useState(false);
+    const [lastPointerPosition, setLastPointerPosition] = useState({x: 0, y: 0});
 
     // Glass material with transmission (from Arena.jsx reference)
-    const glassMaterial = useMemo(() => ({
-        color: "#ffffff",
-        metalness: 0.1,
-        roughness: 0.1,
-        transmission: 0.9,
-        thickness: 0.5,
-        ior: 1.2,
-        attenuationColor: "#f0f0f0",
-        attenuationDistance: 1,
-        clearcoat: 1,
-        clearcoatRoughness: 0,
-        envMapIntensity: 1,
-        transparent: true,
-        opacity: 1,
-        side: 2, // DoubleSide
-    }), []);
+    const glassMaterial = useMemo(
+        () => ({
+            color: "#ffffff",
+            metalness: 0,
+            roughness: 0,
+            transmission: 0.9,
+            thickness: 1.5,
+            ior: 1.8,
+            attenuationColor: "#011a29",
+            attenuationDistance: 1,
+            clearcoat: 1,
+            clearcoatRoughness: 0,
+            envMapIntensity: 1,
+            transparent: true,
+            opacity: 0.3,
+            side: 2, // DoubleSide
+        }),
+        []
+    );
 
     // Calculate panel dimensions based on content
     const panelWidth = useMemo(() => Math.min(width, maxWidth), [width, maxWidth]);
-    const panelHeight = useMemo(() => Math.min(height || panelWidth * 0.75, maxHeight), [height, panelWidth, maxHeight]);
+    const panelHeight = useMemo(
+        () => Math.min(height || panelWidth * 0.75, maxHeight),
+        [height, panelWidth, maxHeight]
+    );
+    const panelDepth = 0.1; // Thickness of the glass box
 
     // Camera-following logic: position panel in front of camera
     useFrame((state, _delta) => {
@@ -96,38 +104,63 @@ export default function GlassPanel({
         // Apply tilt rotation on top of camera-facing orientation
         if (panelRef.current) {
             // Smooth rotation interpolation
-            setCurrentRotation(prev => ({
+            setCurrentRotation((prev) => ({
                 x: prev.x + (targetRotation.x - prev.x) * tiltSpeed,
                 y: prev.y + (targetRotation.y - prev.y) * tiltSpeed,
             }));
 
             // Apply tilt as local rotation (multiply with camera quaternion)
-            const tiltQuaternion = new THREE.Quaternion().setFromEuler(
-                new THREE.Euler(
-                    THREE.MathUtils.degToRad(currentRotation.x),
-                    THREE.MathUtils.degToRad(currentRotation.y),
-                    0
-                )
+            // Convert tilt from world space to camera local space
+            const tiltEuler = new THREE.Euler(
+                THREE.MathUtils.degToRad(currentRotation.x),
+                THREE.MathUtils.degToRad(currentRotation.y),
+                0,
+                "XYZ"
             );
+            // Transform tilt from world space to camera local space
+            const tiltQuaternion = new THREE.Quaternion().setFromEuler(tiltEuler);
+            tiltQuaternion.multiply(cameraWorldQuaternion.clone().invert());
             // Combine camera-facing quaternion with tilt
-            panelRef.current.quaternion.copy(cameraWorldQuaternion).multiply(tiltQuaternion);
+            const combinedQuaternion = cameraWorldQuaternion.clone().multiply(tiltQuaternion);
+            panelRef.current.quaternion.copy(combinedQuaternion);
+
+            // Also apply to content group so HTML follows the tilt
+            if (contentGroupRef.current) {
+                contentGroupRef.current.quaternion.copy(combinedQuaternion);
+            }
         }
 
-        // Floating animation when not hovering
+        // Floating animation when not hovering - use oscillation, not accumulation
         if (enableFloat && !isHovering && panelRef.current) {
             const time = state.clock.getElapsedTime();
             const floatX = Math.sin(time * floatSpeed * 0.7) * floatAmplitude;
             const floatY = Math.cos(time * floatSpeed * 1.1) * floatAmplitude * 0.7;
 
-            // Add floating to target rotation (small additive)
-            setTargetRotation(prev => ({
-                x: prev.x + floatX * 0.02,
-                y: prev.y + floatY * 0.02,
+            // Set floating as absolute oscillation on top of target rotation
+            // This replaces the target rotation's floating component each frame
+            setTargetRotation((prev) => ({
+                x: (prev.baseX || 0) + floatX,
+                y: (prev.baseY || 0) + floatY,
+                baseX: prev.baseX !== undefined ? prev.baseX : prev.x,
+                baseY: prev.baseY !== undefined ? prev.baseY : prev.y,
             }));
+        } else if (isHovering) {
+            // Clear floating when hovering - preserve base rotation
+            setTargetRotation((prev) => {
+                if (prev.baseX !== undefined || prev.baseY !== undefined) {
+                    return {
+                        x: prev.baseX,
+                        y: prev.baseY,
+                        baseX: prev.baseX,
+                        baseY: prev.baseY,
+                    };
+                }
+                return prev;
+            });
         }
     });
 
-    // Handle mouse move for tilt
+    // Handle mouse move for tilt - tracks mouse position even when not moving
     const handlePointerMove = (event) => {
         if (!groupRef.current) return;
 
@@ -136,16 +169,34 @@ export default function GlassPanel({
         const x = ((event.clientX - rect.left) / rect.width) * 2 - 1;
         const y = -((event.clientY - rect.top) / rect.height) * 2 + 1;
 
-        // Calculate target rotation based on pointer position
-        // Invert Y because screen Y is down, but rotation X is up
-        setTargetRotation({
-            x: -y * tiltIntensity,
-            y: x * tiltIntensity,
-        });
+        // Store the last pointer position for continuous tilt
+        setLastPointerPosition({x, y});
     };
 
+    // Effective tilt intensity: 5deg when hovering, 15deg otherwise
+    const effectiveTiltIntensity = isHovering ? 5 : tiltIntensity;
+
+    useEffect(() => {
+        if (!groupRef.current || !lastPointerPosition.current) return;
+
+        const pointer = lastPointerPosition.current;
+
+        // Calculate target rotation based on pointer position
+        // Invert Y because screen Y is down, but rotation X is up
+        // Preserve base rotation for floating
+        setTargetRotation((prev) => ({
+            ...prev,
+            x: (prev.baseX || 0) - pointer.y * effectiveTiltIntensity,
+            y: (prev.baseY || 0) + pointer.x * effectiveTiltIntensity,
+        }));
+    }, [isHovering]);
+
     // Handle pointer enter/leave for hover state
-    const handlePointerEnter = () => setIsHovering(true);
+    const handlePointerEnter = () => {
+        setIsHovering(true);
+        // Store current mouse position when hovering starts
+        setLastPointerPosition({x: 0, y: 0});
+    };
     const handlePointerLeave = () => setIsHovering(false);
 
     // Attach/remove pointer event listeners
@@ -172,49 +223,42 @@ export default function GlassPanel({
 
     return (
         <group ref={groupRef} scale={scale} opacity={opacity}>
-            {/* Glass panel mesh */}
+            {/* Glass panel mesh - box with thickness for sides */}
             <mesh
                 ref={panelRef}
                 receiveShadow
                 castShadow
                 onPointerOver={handlePointerEnter}
                 onPointerOut={handlePointerLeave}
-                onClick={onClose}
-            >
-                <planeGeometry args={[panelWidth, panelHeight, 32, 32]} />
+                onClick={onClose}>
+                <boxGeometry args={[panelWidth, panelHeight, panelDepth, 1, 1, 1]} />
                 <meshPhysicalMaterial {...glassMaterial} />
             </mesh>
 
-            {/* Content rendered via Html from drei */}
-            <Html
-                ref={contentRef}
-                transform
-                sprites
-                distanceFactor={10}
-                zIndexRange={[100, 200]}
-                onPointerOver={handlePointerEnter}
-                onPointerOut={handlePointerLeave}
-            >
-                <div
-                    className="glass-panel__content"
+            {/* Content group that follows the panel's tilt */}
+            <group ref={contentGroupRef}>
+                {/* Content rendered via Html from drei - positioned just in front of the glass */}
+                <Html
+                    transform
+                    sprites
+                    distanceFactor={3}
+                    zIndexRange={[100, 200]}
+                    onPointerOver={handlePointerEnter}
+                    onPointerOut={handlePointerLeave}
                     style={{
-                        width: `${panelWidth * 100}px`,
-                        height: `${panelHeight * 100}px`,
+                        width: `${panelWidth * 150}px`,
+                        height: `${panelHeight * 150}px`,
                         pointerEvents: "auto",
-                    }}
-                >
-                    {children}
-                </div>
-            </Html>
+                        transform: `translateZ(${panelDepth}px)`, // Position in front of glass front face
+                    }}>
+                    <div className="glass-panel__content">{children}</div>
+                </Html>
+            </group>
 
             {/* Backdrop for click-to-close */}
             {onClose && (
-                <mesh
-                    onClick={onClose}
-                    onPointerOver={handlePointerEnter}
-                    onPointerOut={handlePointerLeave}
-                >
-                    <planeGeometry args={[panelWidth * 2, panelHeight * 2]} />
+                <mesh onClick={onClose} onPointerOver={handlePointerEnter} onPointerOut={handlePointerLeave}>
+                    <planeGeometry args={[panelWidth, panelHeight]} />
                     <meshBasicMaterial transparent opacity={0} />
                 </mesh>
             )}

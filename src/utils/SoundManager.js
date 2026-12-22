@@ -105,6 +105,122 @@ function matrixWorldPositionFinite(obj) {
         return false;
     }
 }
+
+function isFiniteMatrix4(matrix) {
+    if (!matrix || !Array.isArray(matrix.elements) || matrix.elements.length !== 16) return false;
+    for (let i = 0; i < 16; i++) {
+        if (!Number.isFinite(matrix.elements[i])) return false;
+    }
+    return true;
+}
+
+// three's AudioListener writes its world transform into Web Audio AudioParams
+// every frame via linearRampToValueAtTime. If the camera (its parent) ever holds
+// a NaN/Infinity transform, that throws an uncaught TypeError every frame. Skip
+// the update instead, and let the camera-side recovery fix the transform.
+function listenerGraphFinite(listener) {
+    if (!isFiniteMatrix4(listener.matrix)) return false;
+    let node = listener.parent;
+    while (node) {
+        if (node.matrixAutoUpdate) node.updateMatrix();
+        if (!isFiniteMatrix4(node.matrix)) return false;
+        if (node.matrixWorld && !isFiniteMatrix4(node.matrixWorld)) return false;
+        node = node.parent;
+    }
+    return true;
+}
+
+export function installAudioListenerGuard(listener) {
+    if (!listener || listener.__smGuarded) return;
+    const baseUpdate = listener.updateMatrixWorld.bind(listener);
+    listener.__smGuarded = true;
+    listener.updateMatrixWorld = function (force) {
+        try {
+            if (this.matrixAutoUpdate) this.updateMatrix();
+            if (!listenerGraphFinite(this)) {
+                debugWarn("[Sound] Skipping AudioListener update: non-finite camera/listener transform");
+                return;
+            }
+            if (!Number.isFinite(this.context?.currentTime) || !Number.isFinite(this.timeDelta)) {
+                debugWarn("[Sound] Skipping AudioListener update: non-finite audio time");
+                return;
+            }
+        } catch {}
+        return baseUpdate(force);
+    };
+}
+
+// Mirrors three's PositionalAudio.updateMatrixWorld (three 0.183.2) but checks
+// the current world matrix and audio time before writing AudioParams. The stock
+// method calls super.updateMatrixWorld() first and then ramps from the *current*
+// matrix, so guarding this.matrixWorld beforehand inspects a stale frame. This
+// replaces the prototype method (and is also attached per-instance) so ambient
+// beds and SFX are both covered.
+const _paPosition = new THREE.Vector3();
+const _paQuaternion = new THREE.Quaternion();
+const _paScale = new THREE.Vector3();
+const _paOrientation = new THREE.Vector3();
+
+function guardedPositionalAudioUpdate(force) {
+    THREE.Object3D.prototype.updateMatrixWorld.call(this, force);
+
+    if (this.hasPlaybackControl === true && this.isPlaying === false) return;
+
+    this.matrixWorld.decompose(_paPosition, _paQuaternion, _paScale);
+    _paOrientation.set(0, 0, 1).applyQuaternion(_paQuaternion);
+
+    const panner = this.panner;
+    if (!panner) return;
+
+    const endTime = this.context?.currentTime + this.listener?.timeDelta;
+    const finite =
+        Number.isFinite(_paPosition.x) &&
+        Number.isFinite(_paPosition.y) &&
+        Number.isFinite(_paPosition.z) &&
+        Number.isFinite(_paOrientation.x) &&
+        Number.isFinite(_paOrientation.y) &&
+        Number.isFinite(_paOrientation.z) &&
+        Number.isFinite(endTime);
+
+    if (!finite) {
+        // Never write NaN/Infinity into AudioParams. If this object's own local
+        // transform is corrupt, detach it; a corrupt parent (e.g. the camera)
+        // only freezes this sound until the parent recovers.
+        if (!isFiniteMatrix4(this.matrix)) {
+            try {
+                if (this.isPlaying) this.stop();
+            } catch {}
+            scheduleDetach(this);
+        }
+        return;
+    }
+
+    if (panner.positionX) {
+        panner.positionX.linearRampToValueAtTime(_paPosition.x, endTime);
+        panner.positionY.linearRampToValueAtTime(_paPosition.y, endTime);
+        panner.positionZ.linearRampToValueAtTime(_paPosition.z, endTime);
+        panner.orientationX.linearRampToValueAtTime(_paOrientation.x, endTime);
+        panner.orientationY.linearRampToValueAtTime(_paOrientation.y, endTime);
+        panner.orientationZ.linearRampToValueAtTime(_paOrientation.z, endTime);
+    } else {
+        panner.setPosition(_paPosition.x, _paPosition.y, _paPosition.z);
+        panner.setOrientation(_paOrientation.x, _paOrientation.y, _paOrientation.z);
+    }
+}
+
+export function installPositionalAudioGuard(sound) {
+    const proto = THREE.PositionalAudio.prototype;
+    if (proto && !proto.__smGuardedPositional) {
+        proto.__smGuardedPositional = true;
+        proto.updateMatrixWorld = guardedPositionalAudioUpdate;
+    }
+    if (sound) {
+        sound.__smGuarded = true;
+        sound.updateMatrixWorld = guardedPositionalAudioUpdate;
+    }
+    return sound;
+}
+
 function applyRandomVariation(sound, buffer, loop) {
     try {
         // Never apply random detune to looping sounds (walk/run loops).
@@ -230,6 +346,8 @@ class SoundManager {
             this.listener = new THREE.AudioListener();
             this.camera = camera;
             camera.add(this.listener);
+            installAudioListenerGuard(this.listener);
+            installPositionalAudioGuard();
             // Resume AudioContext after user interaction (browser policy)
             try {
                 if (this.listener.context && this.listener.context.state === "suspended") {
@@ -298,7 +416,9 @@ class SoundManager {
         if (this.musicGain && this.listener?.context) {
             const now = this.listener.context.currentTime;
             this.musicGain.gain.cancelScheduledValues(now);
-            this.musicGain.gain.linearRampToValueAtTime(v, now + 0.05); // 50ms ramp
+            // Guard against NaN to prevent linearRampToValueAtTime errors
+            const safeV = Number.isFinite(v) ? v : 0;
+            this.musicGain.gain.linearRampToValueAtTime(safeV, now + 0.05); // 50ms ramp
         }
     }
 
@@ -568,6 +688,7 @@ class SoundManager {
 
     _createAmbientBedInstance(name, buffer, volume, initialVolume) {
         const sound = new THREE.PositionalAudio(this.listener);
+        installPositionalAudioGuard(sound);
         sound.__smName = name;
         sound.setBuffer(buffer);
         sound.setLoop(true); // built-in loop, we crossfade between beds
@@ -940,6 +1061,7 @@ class SoundManager {
             const safeVolume =
                 clampVolume(volume, 1.0) * clampVolume(this.masterVolume, 1.0) * clampVolume(this.sfxVolume, 1.0);
             const sound = new THREE.PositionalAudio(this.listener);
+            installPositionalAudioGuard(sound);
             sound.__smName = name;
             sound.__reverbSend = null; // initialized to null; set per-sound below if reverb is on
 
@@ -955,39 +1077,6 @@ class SoundManager {
             sound.setDistanceModel("exponential");
             sound.setLoop(!!loop);
             applyRandomVariation(sound, buffer, !!loop);
-            // Guard the per-frame panner write WITHOUT touching the scene graph:
-            // if the parent went NaN (corrupt Rapier body), skip the three panner
-            // update for this frame (no linearRamp call => no throw) but still run
-            // the base Object3D update so children stay consistent. Detach is
-            // deferred out-of-traversal via scheduleDetach().
-            try {
-                const proto = Object.getPrototypeOf(sound);
-                if (!proto.__smGuarded) {
-                    proto.__smGuarded = true;
-                    const baseUpdate = proto.updateMatrixWorld;
-                    proto.updateMatrixWorld = function (force) {
-                        try {
-                            if (this && this.panner && this.matrixWorld) {
-                                _scratchVec.setFromMatrixPosition(this.matrixWorld);
-                                if (
-                                    !Number.isFinite(_scratchVec.x) ||
-                                    !Number.isFinite(_scratchVec.y) ||
-                                    !Number.isFinite(_scratchVec.z)
-                                ) {
-                                    // World transform corrupt: freeze panner (skip base audio
-                                    // update that would linearRamp(NaN)) and queue a detach.
-                                    try {
-                                        if (this.isPlaying) this.stop();
-                                    } catch {}
-                                    scheduleDetach(this);
-                                    return;
-                                }
-                            }
-                        } catch {}
-                        return baseUpdate.call(this, force);
-                    };
-                }
-            } catch {}
             parent.add(sound);
 
             // --- Reverb send (wet path) ---

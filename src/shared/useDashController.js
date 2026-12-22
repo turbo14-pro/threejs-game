@@ -39,7 +39,6 @@ export function useDashController({
         isDashingVisual: isDashingVisual ?? false,
         activateDash: false,
     };
-
     // Decrement cooldown
     if (state.dashCooldown > 0) {
         state.dashCooldown -= delta;

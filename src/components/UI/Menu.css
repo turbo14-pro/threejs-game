@@ -270,3 +270,88 @@
     color: #ff4444;
     font-weight: 500;
 }
+
+/* Tutorial overlay — non-intrusive, top of screen */
+.tutorial-overlay {
+    position: absolute;
+    top: 200px;
+    left: 50%;
+    transform: translateX(-50%);
+    z-index: var(--z-layered);
+    pointer-events: none;
+    width: 100%;
+    display: flex;
+    justify-content: center;
+}
+
+.tutorial-content {
+    background: rgba(0, 0, 0, 0.7);
+    border: 1px solid var(--glass-border);
+    border-radius: 1rem;
+    padding: 1rem 2rem;
+    color: #fff;
+    text-align: center;
+    pointer-events: auto;
+    backdrop-filter: blur(8px);
+    box-shadow: 0 4px 24px rgba(0, 0, 0, 0.4);
+    animation: tutorialFadeIn 0.4s ease-out;
+}
+
+.tutorial-content h2 {
+    margin: 0 0 0.75rem 0;
+    font-size: 1.5rem;
+    letter-spacing: 0.1rem;
+    color: var(--primary);
+    text-transform: uppercase;
+}
+
+.control-row {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.5rem;
+    font-size: 1.1rem;
+    font-weight: 600;
+}
+
+.key {
+    display: inline-block;
+    min-width: 48px;
+    padding: 0.25rem 0.5rem;
+    background: rgba(255, 255, 255, 0.15);
+    border: 1px solid rgba(255, 255, 255, 0.3);
+    border-radius: 0.5rem;
+    color: #fff;
+    font-family: monospace;
+}
+
+.touch-dot {
+    display: inline-block;
+    width: 14px;
+    height: 14px;
+    background: var(--primary);
+    border-radius: 50%;
+    box-shadow: 0 0 8px var(--primary);
+}
+
+.btn-small {
+    display: inline-block;
+    min-width: 48px;
+    padding: 0.25rem 0.5rem;
+    background: rgba(255, 255, 255, 0.15);
+    border: 1px solid rgba(255, 255, 255, 0.3);
+    border-radius: 0.5rem;
+    color: #fff;
+    font-family: monospace;
+    font-size: 0.9rem;
+}
+
+@keyframes tutorialFadeIn {
+    from {
+        opacity: 0;
+        transform: translateX(-50%) translateY(-10px);
+    }
+    to {
+        opacity: 1;
+        transform: translateX(-50%) translateY(0);
+    }
+}

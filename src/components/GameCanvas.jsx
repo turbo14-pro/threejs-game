@@ -5,7 +5,6 @@ import EnvironmentSetup from "./World/EnvironmentSetup.jsx";
 import Arena from "./World/Arena.jsx";
 import PlayerController from "./Player/PlayerController.jsx";
 import RemotePlayers from "./Player/RemotePlayers.jsx";
-import MenuCamera from "./World/MenuCamera.jsx";
 import Effects from "./World/Effects.jsx";
 import SoundListener from "./World/SoundListener.jsx";
 import AmbientBed from "./World/AmbientBed.jsx";
@@ -29,13 +28,14 @@ export default function GameCanvas({sendUpdate}) {
             <MusicPlayer />
             <Physics gravity={[0, -90.81, 0]} timestep={0.0333} debug={physicsDebug}>
                 <Arena />
-                {gameState === "PLAYING" ? (
+                {/* Always render PlayerController when in PLAYING or PAUSED to maintain camera position */}
+                {gameState === "PLAYING" || gameState === "PAUSED" ? (
                     <>
                         <PlayerController sendUpdate={sendUpdate} rigidBodyRef={rigidBodyRef} />
                         <RemotePlayers />
                     </>
                 ) : (
-                    <MenuCamera />
+                    <> </>
                 )}
             </Physics>
             <Effects />

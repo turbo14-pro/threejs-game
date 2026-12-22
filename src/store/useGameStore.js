@@ -473,6 +473,7 @@ export const useGameStore = create(
 
                 // System
                 triggerWorldReset: () => set({teleportCount: get().teleportCount + 1}),
+                setTeleportCount: (count) => set({teleportCount: count}),
                 respawnToLobby: () =>
                     set((s) => ({
                         game: {...s.game, phase: "LOBBY"},

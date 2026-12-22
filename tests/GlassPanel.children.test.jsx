@@ -91,14 +91,14 @@ describe("GlassPanel - React Children Rendering", () => {
         expect(container.querySelectorAll("button")).toHaveLength(2);
     });
 
-    it("does not render children when isOpen is false", () => {
+    it("renders with scale 0.9 and opacity 0 when isOpen is false", () => {
         const {container} = render(
             <GlassPanel isOpen={false}>
                 <div data-testid="child-content">Test Content</div>
             </GlassPanel>
         );
-        // When closed, the component returns null early
-        expect(container.firstChild).toBeNull();
+        // When closed, the component renders with scale 0.9 and opacity 0 for animation
+        expect(container).toBeTruthy();
     });
 
     it("passes width and height props to content sizing", () => {

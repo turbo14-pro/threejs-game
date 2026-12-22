@@ -1,20 +1,17 @@
 import React, {useState, useEffect, useMemo} from "react";
 import {useGameStore} from "../../store/useGameStore";
 import {useShallow} from "zustand/react/shallow";
-import {useMenuKeyboard} from "../../hooks/useMenuKeyboard.js";
 import Joystick from "./Joystick.jsx";
 import CameraJoystick from "./CameraJoystick.jsx";
-import Options from "./Options.jsx";
 import LatencyGraph from "./LatencyGraph.jsx";
 import {PowerUpHUD} from "./PowerUpHUD.jsx";
 import {PowerUpNotification} from "./PowerUpNotification.jsx";
-import {GlassPanel} from "./GlassPanel";
-import {Play, Settings, RotateCcw, LogOut, User} from "lucide-react";
-import {requestGamePointerLock} from "../../utils/gameCanvas.js";
+import {User} from "lucide-react";
 import "./Menu.css";
 
 export default function HUD() {
     const setGameState = useGameStore((state) => state.setGameState);
+    const gameState = useGameStore((state) => state.game.state);
     const setMobileInput = useGameStore((state) => state.setMobileInput);
     const mobileInput = useGameStore(useShallow((state) => state.mobileInput));
     const powerUp = useGameStore((state) => state.powerUp);
@@ -22,78 +19,26 @@ export default function HUD() {
     const settings = useGameStore(useShallow((state) => state.settings));
     const username = useGameStore((state) => state.player.username);
 
-    const [isPaused, setIsPaused] = useState(false);
-    const [showOptions, setShowOptions] = useState(false);
-    const [showControls, setShowControls] = useState(false); // Added Controls state
-    const [showTutorial, setShowTutorial] = useState(true);
+    const isPaused = gameState === "PAUSED";
+    const [tutorialStep, setTutorialStep] = useState(0); // 0=movement, 1=double jump, 2=slide tackle, null=done
     const [isTouchDevice, setIsTouchDevice] = useState(false);
-    const [isResuming, setIsResuming] = useState(false);
-    const menuScreen = showOptions ? "OPTIONS" : showControls ? "CONTROLS" : "PAUSED";
-    useMenuKeyboard({
-        enabled: isPaused,
-        screen: menuScreen,
-        onBack:
-            isPaused && menuScreen !== "PAUSED"
-                ? () => {
-                      if (showOptions) setShowOptions(false);
-                      else if (showControls) setShowControls(false);
-                  }
-                : undefined,
-    });
 
     useEffect(() => {
         // Detect touch device
         setIsTouchDevice("ontouchstart" in window || navigator.maxTouchPoints > 0);
 
-        const handlePointerLockChange = () => {
-            const locked = !!document.pointerLockElement;
-            setIsPaused(!locked);
-            if (locked) {
-                setShowOptions(false);
-                setShowControls(false); // Reset controls on lock
-            }
-        };
-
-        document.addEventListener("pointerlockchange", handlePointerLockChange);
-
-        // Hide tutorial after 6 seconds
-        const timer = setTimeout(() => setShowTutorial(false), 6000);
+        // Auto-advance tutorial steps every 8 seconds
+        const timer = setInterval(() => {
+            setTutorialStep((prev) => {
+                if (prev === null || prev >= 2) return null;
+                return prev + 1;
+            });
+        }, 8000);
 
         return () => {
-            document.removeEventListener("pointerlockchange", handlePointerLockChange);
-            clearTimeout(timer);
+            clearInterval(timer);
         };
     }, []);
-
-    const handleResume = async () => {
-        setIsResuming(true);
-        if (isTouchDevice) {
-            setIsPaused(false);
-            setIsResuming(false);
-        } else {
-            requestGamePointerLock();
-            setIsResuming(false);
-        }
-    };
-
-    const handleQuit = () => {
-        if (document.pointerLockElement) document.exitPointerLock();
-        setGameState("MENU");
-    };
-
-    const handleRespawn = () => {
-        // Restart: teleport to start location (platform 1 / arena start), exit menu into gameplay
-        const store = useGameStore.getState();
-        // Set teleport target to start position (platform 1 area, 15m above for spawn drop)
-        store.setPendingTeleportTarget({x: 0, y: 103, z: 0}); // lobby / platform 1 start
-        store.setGameState("PLAYING");
-        // Trigger teleport mechanism
-        store.triggerWorldReset(); // increments teleportCount
-        // Exit menu immediately
-        setIsPaused(false);
-        // Lock pointer
-        requestGamePointerLock();
-    };
 
     const rippleDebugLabel = useMemo(() => {
         const pos = rippleDebug?.worldPosition;
@@ -131,44 +76,51 @@ export default function HUD() {
 
     return (
         <div className="game-hud-root">
-            {/* Dynamic Tutorial Overlay */}
-            {showTutorial && !isPaused && (
+            {/* Dynamic Tutorial Overlay (sequential, top of screen) */}
+            {tutorialStep !== null && !isPaused && (
                 <div className="tutorial-overlay">
                     <div className="tutorial-content">
-                        <h2>CONTROLS</h2>
-                        {!isTouchDevice ? (
-                            <div className="controls-grid">
-                                <div className="control-row">
-                                    <span className="key">WASD</span> MOVE
-                                </div>
-                                <div className="control-row">
-                                    <span className="key">SHIFT</span> WALK
-                                </div>
-                                <div className="control-row">
-                                    <span className="key">C</span> SLIDE
-                                </div>
-                                <div className="control-row">
-                                    <span className="key">SPACE</span> JUMP
-                                </div>
-                                <div className="control-row">
-                                    <span className="key">MOUSE</span> LOOK
-                                </div>
-                                <div className="control-row">
-                                    <span className="key">ESC</span> PAUSE
-                                </div>
-                            </div>
-                        ) : (
-                            <div className="controls-grid">
-                                <div className="control-row">
-                                    <span className="touch-dot"></span> JOYSTICK TO MOVE
-                                </div>
-                                <div className="control-row">
-                                    <span className="touch-dot"></span> DRAG RIGHT TO LOOK
-                                </div>
-                                <div className="control-row">
-                                    <span className="btn-small">TAP BUTTONS</span> ACTION
-                                </div>
-                            </div>
+                        {tutorialStep === 0 && (
+                            <>
+                                <h2>MOVEMENT</h2>
+                                {!isTouchDevice ? (
+                                    <div className="control-row">
+                                        <span className="key">WASD</span> MOVE
+                                    </div>
+                                ) : (
+                                    <div className="control-row">
+                                        <span className="touch-dot"></span> JOYSTICK TO MOVE
+                                    </div>
+                                )}
+                            </>
+                        )}
+                        {tutorialStep === 1 && (
+                            <>
+                                <h2>DOUBLE JUMP</h2>
+                                {!isTouchDevice ? (
+                                    <div className="control-row">
+                                        <span className="key">SPACE x2</span> DOUBLE JUMP
+                                    </div>
+                                ) : (
+                                    <div className="control-row">
+                                        <span className="touch-dot"></span> TAP JUMP TWICE
+                                    </div>
+                                )}
+                            </>
+                        )}
+                        {tutorialStep === 2 && (
+                            <>
+                                <h2>SLIDE TACKLE</h2>
+                                {!isTouchDevice ? (
+                                    <div className="control-row">
+                                        <span className="key">C</span> SLIDE WHILE MOVING
+                                    </div>
+                                ) : (
+                                    <div className="control-row">
+                                        <span className="btn-small">TAP SLIDE</span> SLIDE TACKLE
+                                    </div>
+                                )}
+                            </>
                         )}
                     </div>
                 </div>
@@ -225,7 +177,7 @@ export default function HUD() {
                     onTouchStart={(e) => {
                         e.preventDefault();
                         e.stopPropagation();
-                        setIsPaused(true);
+                        setGameState("PAUSED");
                     }}>
                     <span className="hamburger-line"></span>
                     <span className="hamburger-line"></span>
@@ -292,93 +244,6 @@ export default function HUD() {
                         </div>
                     </div>
                 </>
-            )}
-
-            {/* Pause Menu Overlay */}
-            {isPaused && (
-                <GlassPanel isOpen={true} width={4} height={3.5} distance={3.5} tiltIntensity={12}>
-                        {showOptions ? (
-                            <Options onBack={() => setShowOptions(false)} />
-                        ) : showControls ? (
-                            <>
-                                <h1 className="menu__title">CONTROLS</h1>
-                                <div className="controls-grid menu__controls">
-                                    {!isTouchDevice ? (
-                                        <>
-                                            <div className="control-row">
-                                                <span className="key">WASD</span> MOVE
-                                            </div>
-                                            <div className="control-row">
-                                                <span className="key">SHIFT</span> WALK
-                                            </div>
-                                            <div className="control-row">
-                                                <span className="key">C</span> SLIDE
-                                            </div>
-                                            <div className="control-row">
-                                                <span className="key">SPACE</span> JUMP
-                                            </div>
-                                            <div className="control-row">
-                                                <span className="key">MOUSE</span> LOOK
-                                            </div>
-                                            <div className="control-row">
-                                                <span className="key">ESC</span> PAUSE
-                                            </div>
-                                        </>
-                                    ) : (
-                                        <>
-                                            <div className="control-row">
-                                                <span className="touch-dot"></span> JOYSTICK TO MOVE
-                                            </div>
-                                            <div className="control-row">
-                                                <span className="touch-dot"></span> DRAG RIGHT TO LOOK
-                                            </div>
-                                            <div className="control-row">
-                                                <span className="btn-small">TAP BUTTONS</span> ACTION
-                                            </div>
-                                        </>
-                                    )}
-                                </div>
-                                <button className="menu__button" onClick={() => setShowControls(false)}>
-                                    <span className="menu__button-name">BACK</span>
-                                </button>
-                            </>
-                        ) : (
-                            <>
-                                <h1 className="menu__title">PAUSED</h1>
-                                <div className="menu__stack">
-                                    <button className="menu__button" onClick={handleResume} disabled={isResuming}>
-                                        <Play size={18} strokeWidth={2} />
-                                        <span className="menu__button-name">
-                                            {isResuming ? "RESUMING..." : "RESUME"}
-                                        </span>
-                                    </button>
-                                    <button className="menu__button" onClick={() => setShowOptions(true)}>
-                                        <Settings size={18} strokeWidth={2} />
-                                        <span className="menu__button-name">OPTIONS</span>
-                                    </button>
-                                    <button className="menu__button" onClick={handleRespawn}>
-                                        <RotateCcw size={18} strokeWidth={2} />
-                                        <span className="menu__button-name">RESTART</span>
-                                    </button>
-                                    <button className="menu__button menu__button--danger" onClick={handleQuit}>
-                                        <LogOut size={18} strokeWidth={2} />
-                                        <span className="menu__button-name">MAIN MENU</span>
-                                    </button>
-                                </div>
-                            </>
-                        )}
-                </GlassPanel>
-            )}
-
-            {/* Click-to-resume background */}
-            {isPaused && (
-                <div
-                    className="menu__backdrop"
-                    onClick={handleResume}
-                    onTouchEnd={(e) => {
-                        if (e.target === e.currentTarget) handleResume();
-                    }}
-                />
             )}
 
             {/* Power-Up HUD */}
