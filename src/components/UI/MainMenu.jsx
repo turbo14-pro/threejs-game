@@ -29,7 +29,7 @@ export default function MainMenu() {
         }
     }, [storedUsername]);
 
-    useMenuKeyboard({
+    const menuRef = useMenuKeyboard({
         enabled: true,
         screen: page,
         onBack: page === "OPTIONS" ? () => setPage("START") : undefined,
@@ -68,7 +68,7 @@ export default function MainMenu() {
     };
 
     return (
-        <GlassPanel isOpen={true} width={4.5} height={3.5} distance={5} tiltIntensity={22} key={page}>
+        <GlassPanel isOpen={true} width={4.5} height={3.5} distance={5} tiltIntensity={22} menuRef={menuRef}>
             {page === "START" && (
                 <>
                     <h1 className="menu__title">FOOD FRENZY</h1>

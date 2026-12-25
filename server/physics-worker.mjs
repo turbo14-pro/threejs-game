@@ -319,6 +319,25 @@ parentPort.on("message", (msg) => {
             body.setTranslation({x: pos[0], y: pos[1], z: pos[2]}, true);
             if (force) {
                 body.setLinvel({x: 0, y: 0, z: 0}, true);
+                body.setAngvel({x: 0, y: 0, z: 0}, true);
+                body.wakeUp();
+                // Reset movement/jump/dash/knockback state so the server does not
+                // keep applying a stale jump, dash, or knockback after a respawn.
+                p.jumpPhase = "none";
+                p.jumpPhaseTick = 0;
+                p.jumpCount = 0;
+                p.prevJump = false;
+                p.lastJumpTick = -1;
+                p.jumpRequested = false;
+                p.dashPhase = "none";
+                p.dashPhaseTick = 0;
+                p.prevDashInput = false;
+                p.lastDashTick = -1;
+                p.knockbackUntil = 0;
+                p.knockbackVel = {x: 0, z: 0};
+                p.sliding = false;
+                p.inputBuffer?.clear?.();
+                p.anim = {mv: false, spr: false, dir: "for", jp: "none", sl: false};
             }
             break;
         }

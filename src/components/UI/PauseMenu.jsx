@@ -23,9 +23,10 @@ export default function PauseMenu() {
     const [showControls, setShowControls] = useState(false);
     const [isTouchDevice, setIsTouchDevice] = useState(false);
     const [isResuming, setIsResuming] = useState(false);
+    const [isQuittingToMenu, setIsQuittingToMenu] = useState(false);
     const menuScreen = showOptions ? "OPTIONS" : showControls ? "CONTROLS" : "PAUSED";
 
-    useMenuKeyboard({
+    const menuRef = useMenuKeyboard({
         enabled: isPaused,
         screen: menuScreen,
         onBack:
@@ -48,7 +49,7 @@ export default function PauseMenu() {
                 setGameState("PLAYING");
                 setShowOptions(false);
                 setShowControls(false); // Reset controls on lock
-            } else {
+            } else if (!isQuittingToMenu) {
                 // Pointer unlocked (e.g., user pressed ESC) - pause the game
                 setGameState("PAUSED");
             }
@@ -61,6 +62,13 @@ export default function PauseMenu() {
         };
     }, []);
 
+    // Reset quit flag when leaving the paused state so future ESC pauses work normally
+    useEffect(() => {
+        if (gameState !== "PAUSED") {
+            setIsQuittingToMenu(false);
+        }
+    }, [gameState]);
+
     const handleResume = async () => {
         if (isTouchDevice) {
             setIsResuming(false);
@@ -72,26 +80,23 @@ export default function PauseMenu() {
     };
 
     const handleQuit = () => {
+        setIsQuittingToMenu(true);
         if (document.pointerLockElement) document.exitPointerLock();
         setGameState("MENU");
     };
 
     const handleRespawn = () => {
-        // Restart: teleport to start location (platform 1 / arena start), exit menu into gameplay
-        const store = useGameStore.getState();
-        // Set teleport target to start position (platform 1 area, 15m above for spawn drop)
-        store.setPendingTeleportTarget({x: 0, y: 103, z: 0}); // lobby / platform 1 start
-        store.setGameState("PLAYING");
-        // Trigger teleport mechanism
-        store.triggerWorldReset(); // increments teleportCount
-        // Lock pointer
-        requestGamePointerLock();
+        // Restart: atomically set the lobby spawn target, increment teleportCount,
+        // heal, and return to PLAYING. The PlayerController applies the teleport
+        // and resets movement/animation state. restartPlayer is atomic so the
+        // teleport subscriber never observes a stale or missing target.
+        useGameStore.getState().restartPlayer();
     };
 
     if (!isPaused) return null;
 
     return (
-        <GlassPanel isOpen={true} width={4} height={3.5} distance={5} tiltIntensity={12}>
+        <GlassPanel isOpen={true} width={4} height={3.5} distance={5} tiltIntensity={12} menuRef={menuRef}>
             {showOptions ? (
                 <Options onBack={() => setShowOptions(false)} />
             ) : showControls ? (

@@ -1,3 +1,6 @@
+import {describe, expect, test, vi} from 'vitest';
+import {LOBBY_SPAWN_Y} from "./TeleportManager.js";
+
 import {
     createInitialNetworkState,
     stepNetwork,
@@ -316,7 +319,7 @@ describe("NetworkBroadcaster", () => {
 
         stepNetwork(params);
         expect(state.pendingRespawn).toBe(false);
-        expect(rigidBodyRef.current.setTranslation).toHaveBeenCalledWith({x: 0, y: 103, z: 0}, true);
+        expect(rigidBodyRef.current.setTranslation).toHaveBeenCalledWith({x: 0, y: LOBBY_SPAWN_Y, z: 0}, true);
     });
 
     test("sanitizeTeleportTarget rejects NaN", () => {

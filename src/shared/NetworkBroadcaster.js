@@ -4,11 +4,11 @@
  * Used by PlayerController for local player networking.
  */
 
+import {LOBBY_SPAWN, resolveTeleportAction, sanitizeTeleportTarget} from "./TeleportManager.js";
+
 const NET_TICK_RATE = 1 / 30; // 30Hz
 const PHYSICS_TICK_RATE = 1 / 30; // 30Hz (gates velocity application)
 const MAX_HISTORY = 120; // 2 seconds @ 60fps
-const MAX_TELEPORT_RETRIES = 60;
-const TELEPORT_CONFIRM_DIST = 0.5;
 const DESYNC_POS_THRESHOLD = 0.3;
 const DESYNC_VEL_THRESHOLD = 5;
 
@@ -55,49 +55,39 @@ export function stepNetwork(params) {
 
     // 1. Apply pending teleport OUTSIDE the physics step
     if (netState.pendingTeleport) {
-        const raw = netState.pendingTeleport;
-        const t = sanitizeTeleportTarget(raw);
+        const t = sanitizeTeleportTarget(netState.pendingTeleport);
+        const action = resolveTeleportAction({
+            target: t,
+            retries: netState.teleportRetries,
+            bodyAvailable: Boolean(rigidBodyRef.current),
+            getCurrent: () => rigidBodyRef.current?.translation() ?? null,
+        });
+        netState.teleportRetries = action.nextRetries;
 
-        if (!t) {
+        if (action.action === "drop" || action.action === "giveUp") {
+            netState.pendingTeleport = null;
+        } else if (action.action === "wait") {
+            // Body not ready; keep the pending target and incremented retry count.
+        } else if (action.action === "confirm") {
             netState.pendingTeleport = null;
             netState.teleportRetries = 0;
-        } else if ((netState.teleportRetries = (netState.teleportRetries || 0) + 1) > MAX_TELEPORT_RETRIES) {
-            netState.pendingTeleport = null;
-            netState.teleportRetries = 0;
-        } else if (rigidBodyRef.current) {
-            const current = rigidBodyRef.current.translation();
-            const cx = Number(current?.x),
-                cy = Number(current?.y),
-                cz = Number(current?.z);
-
-            if (!Number.isFinite(cx) || !Number.isFinite(cy) || !Number.isFinite(cz)) {
-                // Corrupt body — force it back onto the target and zero all motion
-                try {
-                    rigidBodyRef.current.setTranslation(t, true);
-                    rigidBodyRef.current.setLinvel({x: 0, y: 0, z: 0}, true);
-                    rigidBodyRef.current.setAngvel({x: 0, y: 0, z: 0}, true);
-                } catch {}
-            } else {
-                const dx = cx - t.x,
-                    dy = cy - t.y,
-                    dz = cz - t.z;
-                const dist = Math.sqrt(dx * dx + dy * dy + dz * dz);
-
-                if (dist < TELEPORT_CONFIRM_DIST) {
-                    netState.pendingTeleport = null;
-                    netState.teleportRetries = 0;
-                    if (sendUpdate) sendUpdate({pos: [t.x, t.y, t.z], force: true});
-                } else {
-                    // Re-apply: wake, translate, zero velocity
-                    try {
-                        rigidBodyRef.current.wakeUp();
-                        rigidBodyRef.current.setTranslation({x: t.x, y: t.y, z: t.z}, true);
-                        rigidBodyRef.current.setLinvel({x: 0, y: 0, z: 0}, true);
-                        rigidBodyRef.current.setAngvel({x: 0, y: 0, z: 0}, true);
-                    } catch {}
-                    if (sendUpdate) sendUpdate({pos: [t.x, t.y, t.z], force: true});
-                }
-            }
+            if (sendUpdate) sendUpdate({pos: [action.target.x, action.target.y, action.target.z], force: true});
+        } else if (action.action === "repair") {
+            // Corrupt body — force it back onto the target and zero all motion.
+            try {
+                rigidBodyRef.current.setTranslation(action.target, true);
+                rigidBodyRef.current.setLinvel({x: 0, y: 0, z: 0}, true);
+                rigidBodyRef.current.setAngvel({x: 0, y: 0, z: 0}, true);
+            } catch {}
+        } else if (action.action === "reapply") {
+            // Re-apply: wake, translate, zero velocity
+            try {
+                rigidBodyRef.current.wakeUp();
+                rigidBodyRef.current.setTranslation(action.target, true);
+                rigidBodyRef.current.setLinvel({x: 0, y: 0, z: 0}, true);
+                rigidBodyRef.current.setAngvel({x: 0, y: 0, z: 0}, true);
+            } catch {}
+            if (sendUpdate) sendUpdate({pos: [action.target.x, action.target.y, action.target.z], force: true});
         }
     }
 
@@ -106,10 +96,10 @@ export function stepNetwork(params) {
         netState.pendingRespawn = false;
         if (rigidBodyRef.current) {
             rigidBodyRef.current.wakeUp();
-            rigidBodyRef.current.setTranslation({x: 0, y: 103, z: 0}, true);
+            rigidBodyRef.current.setTranslation({...LOBBY_SPAWN}, true);
             rigidBodyRef.current.setLinvel({x: 0, y: 0, z: 0}, true);
             rigidBodyRef.current.setAngvel({x: 0, y: 0, z: 0}, true);
-            if (sendUpdate) sendUpdate({pos: [0, 103, 0], force: true});
+            if (sendUpdate) sendUpdate({pos: [LOBBY_SPAWN.x, LOBBY_SPAWN.y, LOBBY_SPAWN.z], force: true});
         }
         return {netState, broadcastCount};
     }
@@ -307,24 +297,6 @@ export function queueTeleport(netState, target) {
  */
 export function queueRespawn(netState) {
     netState.pendingRespawn = true;
-}
-
-/**
- * Sanitize teleport target
- */
-function sanitizeTeleportTarget(t) {
-    if (!t) return null;
-    const x = Number(t.x),
-        y = Number(t.y),
-        z = Number(t.z);
-    if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z)) return null;
-
-    const TELEPORT_BOUNDS = {x: 290, yMin: -50, yMax: 400, z: 290};
-    return {
-        x: Math.max(-TELEPORT_BOUNDS.x, Math.min(TELEPORT_BOUNDS.x, x)),
-        y: Math.max(TELEPORT_BOUNDS.yMin, Math.min(TELEPORT_BOUNDS.yMax, y)),
-        z: Math.max(-TELEPORT_BOUNDS.z, Math.min(TELEPORT_BOUNDS.z, z)),
-    };
 }
 
 /**

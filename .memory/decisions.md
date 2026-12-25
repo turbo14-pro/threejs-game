@@ -27,3 +27,9 @@
 - [playercontroller-extraction-plan] Updated planning docs for PlayerController.jsx inline system extraction. Plan: extract TeleportManager, GroundProbe, KnockbackApplier, AnimationState as pure JS modules; PlayerController becomes thin orchestrator. 6-batch TDD plan at .agents/docs/architecture/plan.md
 
 - [architecture-rules-updated] Updated .agents/rules/architecture.md to reflect completed movement unification (movement.js, deleted CharacterControl.js + baseGame.js) and PlayerController mechanic extraction (TeleportManager, GroundProbe, KnockbackApplier, AnimationState). Total ~795 lines removed from PlayerController.jsx.
+
+- [animation-state-ref-fix] Animation state now flows via mutable ref (animStateRef) from PlayerController/RemotePlayer to PlayerModel, computed inside useFrame instead of relying on stale React props. This fixes characters stuck on idle animation.
+
+- [double-jump-animation-ordering-fix] Fixed double jump animation not playing: animStateRef was being set before useJumpController ran, so PlayerModel read stale jumpPhase. Moved animStateRef update to after useJumpController so jumpPhase reflects current frame (e.g. "doublejump").
+
+- [doublejump-animation-restart-fix] Fixed doublejump animation restarting every frame: removed shouldRestart logic that forced LoopOnce animations to reset to frame 0 each frame while in doublejump/launch phase. Now only restarts when animation key actually changes.

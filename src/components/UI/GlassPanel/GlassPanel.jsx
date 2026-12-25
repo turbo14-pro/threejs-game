@@ -39,6 +39,7 @@ export default function GlassPanel({
     enableFloat = true,
     floatSpeed = 0.5,
     floatAmplitude = 2,
+    menuRef,
 }) {
     const {camera, gl} = useThree();
     const panelRef = useRef(null);
@@ -239,6 +240,7 @@ export default function GlassPanel({
             <group ref={contentGroupRef}>
                 {/* Content rendered via Html from drei - positioned just in front of the glass */}
                 <Html
+                    ref={menuRef}
                     transform
                     sprites
                     distanceFactor={3}

@@ -7,6 +7,7 @@ import Options from "./Options.jsx";
 import LatencyGraph from "./LatencyGraph.jsx";
 import {PowerUpHUD} from "./PowerUpHUD.jsx";
 import {PowerUpNotification} from "./PowerUpNotification.jsx";
+import {LOBBY_SPAWN} from "../../shared/TeleportManager.js";
 
 export default function HUD() {
     const matchPhase = useGameStore((state) => state.game.phase);
@@ -80,7 +81,7 @@ export default function HUD() {
         // Restart: teleport to start location (platform 1 / arena start), exit menu into gameplay
         const store = useGameStore.getState();
         // Set teleport target to start position (platform 1 area, 15m above for spawn drop)
-        store.setPendingTeleportTarget({x: 0, y: 103, z: 0}); // lobby / platform 1 start
+        store.setPendingTeleportTarget({...LOBBY_SPAWN}); // lobby / platform 1 start
         store.setGameState("PLAYING");
         // Trigger teleport mechanism
         store.triggerWorldReset(); // increments teleportCount

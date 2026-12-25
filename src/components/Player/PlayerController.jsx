@@ -11,7 +11,7 @@ import {setLocalPlayerWorldPos, setLocalPlayerWorldVel} from "../World/items/Pow
 import {damageBot, applyBotKnockback, getBotVelocity} from "./botRegistry.js";
 import {BOT_COMBAT} from "./BotAI.jsx";
 import {computeVelocity, getWalkSpeed, getSprintSpeed} from "../../shared/movement.js";
-import {computeTeleportTarget, sanitizeTeleportTarget, isTeleportConfirmed} from "../../shared/TeleportManager.js";
+import {computeTeleportTarget, sanitizeTeleportTarget, resolveTeleportAction, LOBBY_SPAWN} from "../../shared/TeleportManager.js";
 import {probeGround} from "../../shared/GroundProbe.js";
 import {computeKnockback} from "../../shared/KnockbackApplier.js";
 import {computeAnimationState} from "../../shared/AnimationState.js";
@@ -19,10 +19,10 @@ import {useDashController} from "../../shared/useDashController.js";
 import {useJumpController} from "../../shared/useJumpController.js";
 import {useSlideController} from "../../shared/useSlideController.js";
 import {usePlayerMovement} from "../../shared/usePlayerMovement.js";
-import {createInitialJumpState} from "../../shared/jumpStateMachine.js";
+import {createInitialJumpState, resetJumpState} from "../../shared/jumpStateMachine.js";
 import {createInitialCameraState, updateCameraInput, stepCamera} from "../../shared/CameraController.js";
 import {createInitialNetworkState, stepNetwork, handleReconciliation} from "../../shared/NetworkBroadcaster.js";
-import {handleCollision as handleCollisionShared} from "../../shared/CollisionHandler.js";
+import {handleRapierCollision} from "../../shared/rapierCollision.js";
 import {soundManager, computeHitVolume} from "../../utils/SoundManager";
 import {audioFlag} from "../../utils/audioDebugFlags";
 import {useGamepad} from "../../hooks/useGamepad.js";
@@ -96,6 +96,45 @@ function isFiniteMatrix4(matrix) {
         matrix.elements.length === 16 &&
         matrix.elements.every(Number.isFinite)
     );
+}
+
+function createInitialDashState() {
+    return {
+        isDashing: false,
+        isDashingVisual: false,
+        dashCooldown: 0,
+        prevDashInput: false,
+        dashDir: {x: 0, y: 0, z: 0},
+        dashStartPos: {x: 0, y: 0, z: 0},
+        dashSoundRef: null,
+        dashFadeRef: false,
+        activateDash: false,
+        targetRotationY: null,
+        finalX: 0,
+        finalZ: 0,
+    };
+}
+
+function createInitialSlideState() {
+    return {
+        isSliding: false,
+        slideCooldown: 0,
+        slideTimer: 0,
+        intendedSlideDuration: 0.6,
+        slideSoundRef: null,
+        slideFadeRef: false,
+    };
+}
+
+function createInitialAnimState() {
+    return {
+        isMoving: false,
+        moveDir: "for",
+        isSprinting: false,
+        jumpPhase: "none",
+        isSliding: false,
+        hSpeed: 0,
+    };
 }
 
 export default function PlayerController({sendUpdate, rigidBodyRef: sharedBodyRef}) {
@@ -201,20 +240,7 @@ export default function PlayerController({sendUpdate, rigidBodyRef: sharedBodyRe
     // --- REUSABLE HOOK STATE (owned by hooks, refs for JSX access before useFrame runs) ---
     // Hooks are called inside useFrame, which doesn't execute on initial mount.
     // Refs are initialized with hook defaults so JSX has defined values on first render.
-    const dashState = useRef({
-        isDashing: false,
-        isDashingVisual: false,
-        dashCooldown: 0,
-        prevDashInput: false,
-        dashDir: {x: 0, y: 0, z: 0},
-        dashStartPos: {x: 0, y: 0, z: 0},
-        dashSoundRef: null,
-        dashFadeRef: false,
-        activateDash: false,
-        targetRotationY: null,
-        finalX: 0,
-        finalZ: 0,
-    });
+    const dashState = useRef(createInitialDashState());
 
     // Jump state owned by useJumpController; jumpState.current is mutated in place by the hook.
     const isMovingRef = useRef(false);
@@ -224,6 +250,9 @@ export default function PlayerController({sendUpdate, rigidBodyRef: sharedBodyRe
     const jumpCountRef = useRef(0);
     const isDashingVisualRef = useRef(false);
     const isSlidingRef = useRef(false);
+    // Animation state ref — passed to PlayerModel so animations update every frame
+    // without relying on React re-renders (useFrame doesn't trigger re-renders).
+    const animStateRef = useRef(createInitialAnimState());
 
     // --- REFS / TIMERS ---
     // P1-#9: caps how many frames a teleport may keep re-applying (see useFrame).
@@ -271,14 +300,7 @@ export default function PlayerController({sendUpdate, rigidBodyRef: sharedBodyRe
     const dashStartPos = useRef(new THREE.Vector3());
 
     // Slide state (managed by useSlideController hook)
-    const slideState = useRef({
-        isSliding: false,
-        slideCooldown: 0,
-        slideTimer: 0,
-        intendedSlideDuration: 0.6,
-        slideSoundRef: null,
-        slideFadeRef: false,
-    });
+    const slideState = useRef(createInitialSlideState());
 
     // Baseline movement speeds (from PLAYER_BASELINE) — used by the footstep callback
     // which lives outside useFrame and needs stable references.
@@ -428,6 +450,61 @@ export default function PlayerController({sendUpdate, rigidBodyRef: sharedBodyRe
         return unsubscribe;
     }, [gl]);
 
+    // Apply a teleport and fully reset movement/animation state. Used by both the
+    // pendingTeleport path (pause restart / world reset) and the pendingRespawn
+    // path (death). Without this, a stale jump/dash/slide state, camera rotation,
+    // or velocity survives the teleport and the model glitches or falls through
+    // the floor on the new spawn.
+    const resetPlayerForTeleport = (target) => {
+        const body = rigidBodyRef.current;
+        if (!body) return false;
+
+        try {
+            body.wakeUp();
+            body.setTranslation(target, true);
+            body.setLinvel({x: 0, y: 0, z: 0}, true);
+            body.setAngvel({x: 0, y: 0, z: 0}, true);
+        } catch {
+            return false;
+        }
+
+        resetJumpState(jumpState.current);
+        teleportRetries.current = 0;
+        isMovingRef.current = false;
+        isWalkingRef.current = false;
+        moveDirRef.current = "for";
+        animStateRef.current = createInitialAnimState();
+
+        // Stop any loop sounds before dropping their refs, then reset the
+        // dash/slide machines so they cannot resume from the old spawn.
+        stopLoopSound(dashState.current.dashSoundRef);
+        stopLoopSound(slideState.current.slideSoundRef);
+        dashState.current = createInitialDashState();
+        slideState.current = createInitialSlideState();
+
+        cameraState.current.smoothRotY = 0;
+        targetRotationY.current = 0;
+        if (playerGroupRef.current) playerGroupRef.current.rotation.y = 0;
+
+        externalForce.current.set(0, 0, 0);
+        preImpactVelocity.current.set(0, 0, 0);
+        worldVelocityRef.current.set(0, 0, 0);
+        dashDir.current.set(0, 0, 0);
+        dashStartPos.current.set(0, 0, 0);
+
+        // Drop reconciliation history so a stale server tick cannot snap the
+        // freshly teleported body back to its pre-respawn position.
+        netState.current.pendingTeleport = null;
+        netState.current.pendingRespawn = false;
+        netState.current.teleportRetries = 0;
+        netState.current.inputHistory = [];
+
+        useGameStore.getState().clearPowerUp();
+
+        if (sendUpdate) sendUpdate({pos: [target.x, target.y, target.z], force: true});
+        return true;
+    };
+
     // --- SKIN SYNC ---
     // Sends our skin to the server on connect AND whenever it changes.
     // This ensures the server knows our skin from the start.
@@ -560,12 +637,12 @@ export default function PlayerController({sendUpdate, rigidBodyRef: sharedBodyRe
         // "linearRampToValueAtTime non-finite" on EVERY render, forever.
         if (!translation) {
             try {
-                rigidBodyRef.current.setTranslation({x: 0, y: 103, z: 0}, true);
+                rigidBodyRef.current.setTranslation({...LOBBY_SPAWN}, true);
                 rigidBodyRef.current.setLinvel({x: 0, y: 0, z: 0}, true);
                 rigidBodyRef.current.setAngvel({x: 0, y: 0, z: 0}, true);
                 worldVelocityRef.current.set(0, 0, 0);
-                setLocalPlayerWorldPos({x: 0, y: 103, z: 0});
-                useGameStore.getState().setPlayerPosition({x: 0, y: 103, z: 0});
+                setLocalPlayerWorldPos({...LOBBY_SPAWN});
+                useGameStore.getState().setPlayerPosition({...LOBBY_SPAWN});
             } catch {}
             return;
         }
@@ -592,56 +669,44 @@ export default function PlayerController({sendUpdate, rigidBodyRef: sharedBodyRe
         // P1-#9: sanitized + retry-capped. Unbounded re-apply of a corrupt target
         // would setTranslation(NaN) forever — poisoning the body and every attached
         // PositionalAudio (linearRamp throws every frame).
+        //
+        // computeTeleportTarget returns a pending target raw; sanitizeTeleportTarget
+        // clamps/drops it here. resolveTeleportAction owns the confirm/reapply/repair
+        // decision and retry counter, matching NetworkBroadcaster.
         if (pendingTeleport.current) {
             const t = sanitizeTeleportTarget(pendingTeleport.current);
-            if (!t) {
+            const action = resolveTeleportAction({
+                target: t,
+                retries: teleportRetries.current,
+                bodyAvailable: Boolean(rigidBodyRef.current),
+                getCurrent: () => rigidBodyRef.current?.translation() ?? null,
+            });
+            teleportRetries.current = action.nextRetries;
+
+            if (action.action === "drop" || action.action === "giveUp") {
                 pendingTeleport.current = null;
-                teleportRetries.current = 0;
                 try {
                     useGameStore.getState().setPendingTeleportTarget(null);
                 } catch {}
-            } else if ((teleportRetries.current = (teleportRetries.current || 0) + 1) > 60) {
-                pendingTeleport.current = null;
-                teleportRetries.current = 0;
-                try {
-                    useGameStore.getState().setPendingTeleportTarget(null);
-                } catch {}
-                debugWarn("Teleport target unreachable after 60 frames — dropping it");
-            } else {
-                const current = rigidBodyRef.current.translation();
-                const cx = Number(current?.x),
-                    cy = Number(current?.y),
-                    cz = Number(current?.z);
-                if (!Number.isFinite(cx) || !Number.isFinite(cy) || !Number.isFinite(cz)) {
-                    // Corrupt body — force it back onto the target and zero all motion.
-                    try {
-                        rigidBodyRef.current.setTranslation(t, true);
-                        rigidBodyRef.current.setLinvel({x: 0, y: 0, z: 0}, true);
-                        rigidBodyRef.current.setAngvel({x: 0, y: 0, z: 0}, true);
-                    } catch {}
-                } else {
-                    const dist = Math.sqrt((cx - t.x) ** 2 + (cy - t.y) ** 2 + (cz - t.z) ** 2);
-
-                    // Only clear when actually at target (within 0.5m) — otherwise re-apply
-                    if (isTeleportConfirmed(cx, cy, cz, t.x, t.y, t.z)) {
-                        pendingTeleport.current = null;
-                        teleportRetries.current = 0;
-                        try {
-                            useGameStore.getState().setPendingTeleportTarget(null);
-                        } catch {}
-                        debugLog("teleport", `✅ Teleport confirmed at (${t.x.toFixed(1)}, ${t.y}, ${t.z.toFixed(1)})`);
-                    } else {
-                        // Re-apply: wake, translate, zero velocity — loop keeps firing
-                        try {
-                            rigidBodyRef.current.wakeUp();
-                            rigidBodyRef.current.setTranslation(t, true);
-                            rigidBodyRef.current.setLinvel({x: 0, y: 0, z: 0}, true);
-                            rigidBodyRef.current.setAngvel({x: 0, y: 0, z: 0}, true);
-                        } catch {}
-
-                        if (sendUpdate) sendUpdate({pos: [t.x, t.y, t.z], force: true});
-                    }
+                if (action.action === "giveUp") {
+                    debugWarn("Teleport target unreachable after 60 frames — dropping it");
                 }
+            } else if (action.action === "wait") {
+                // Body not ready; keep the pending target and incremented retry count.
+            } else {
+                // confirm / reapply / repair: apply, fully reset state, and commit.
+                if (resetPlayerForTeleport(action.target)) {
+                    pendingTeleport.current = null;
+                    try {
+                        useGameStore.getState().setPendingTeleportTarget(null);
+                    } catch {}
+                    debugLog(
+                        "teleport",
+                        `Teleport committed to (${action.target.x.toFixed(1)}, ${action.target.y}, ${action.target.z.toFixed(1)})`
+                    );
+                }
+                // If the body rejected the write, keep the pending target and let
+                // the retry counter give up instead of spinning forever.
             }
         } // end pendingTeleport
 
@@ -654,22 +719,17 @@ export default function PlayerController({sendUpdate, rigidBodyRef: sharedBodyRe
         // Apply pending respawn (death or restart → lobby Platform 1)
         if (pendingRespawn.current) {
             pendingRespawn.current = false;
-            useGameStore.getState().clearPowerUp();
-            rigidBodyRef.current.wakeUp();
-            rigidBodyRef.current.setTranslation({x: 0, y: 103, z: 0}, true);
-            rigidBodyRef.current.setLinvel({x: 0, y: 0, z: 0}, true);
-            rigidBodyRef.current.setAngvel({x: 0, y: 0, z: 0}, true);
-            cameraState.current.smoothRotY = 0;
-            targetRotationY.current = 0;
-            if (playerGroupRef.current) {
-                playerGroupRef.current.rotation.y = 0;
+            if (resetPlayerForTeleport({...LOBBY_SPAWN})) {
+                pendingTeleport.current = null;
+                try {
+                    useGameStore.getState().setPendingTeleportTarget(null);
+                } catch {}
+                try {
+                    gl.domElement.requestPointerLock();
+                } catch {
+                    debugWarn("Pointer lock request failed");
+                }
             }
-            try {
-                gl.domElement.requestPointerLock();
-            } catch {
-                debugWarn("Pointer lock request failed");
-            }
-            if (sendUpdate) sendUpdate({pos: [0, 103, 0], force: true});
             return;
         }
 
@@ -677,15 +737,11 @@ export default function PlayerController({sendUpdate, rigidBodyRef: sharedBodyRe
 
         // Kill Plane
         if (playerPos.y < -250) {
-            rigidBodyRef.current.setTranslation({x: 0, y: 103, z: 0}, true);
-            rigidBodyRef.current.setLinvel({x: 0, y: 0, z: 0}, true);
-            cameraState.current.smoothRotY = 0;
-            targetRotationY.current = 0;
-
-            if (playerGroupRef.current) {
-                playerGroupRef.current.rotation.y = 0; // Match targetRotationY
-            }
-            if (sendUpdate) sendUpdate({pos: [0, 103, 0], force: true});
+            pendingTeleport.current = null;
+            try {
+                useGameStore.getState().setPendingTeleportTarget(null);
+            } catch {}
+            resetPlayerForTeleport({...LOBBY_SPAWN});
             return;
         }
 
@@ -717,6 +773,10 @@ export default function PlayerController({sendUpdate, rigidBodyRef: sharedBodyRe
             },
             gamepad: gp,
         });
+
+        // Sync rotationY with camera smoothRotY so movement direction is tied to camera facing.
+        // Without this, rotationY.current stays at its initial 0 and movement is always in world space.
+        rotationY.current = cameraState.current.smoothRotY;
 
         // When dashing or menu open, zero out movement
         let moveX, moveZ;
@@ -926,6 +986,17 @@ export default function PlayerController({sendUpdate, rigidBodyRef: sharedBodyRe
         const actualWalking = animResult.isWalking;
         actualWalkingRef.current = actualWalking;
         const travelDir = animResult.travelDir;
+
+        // Update animStateRef so PlayerModel can switch animations every frame
+        // (useFrame doesn't trigger React re-renders, so props alone won't update).
+        animStateRef.current = {
+            isMoving: actualMoving,
+            moveDir: travelDir,
+            isSprinting: !actualWalking,
+            jumpPhase: jumpState.current.phase,
+            isSliding: slideState.current.isSliding,
+            hSpeed: hSpeedRef.current,
+        };
 
         // Ground detection already calculated above
 
@@ -1173,77 +1244,28 @@ export default function PlayerController({sendUpdate, rigidBodyRef: sharedBodyRe
 
     const impactTracker = useRef(new Set());
 
-    const handleCollision = (e) => {
-        try {
-            if (!rigidBodyRef.current) return;
-
-            // Only react to collisions with physics bodies that have a userData flag
-            const other = e.other.rigidBody;
-            if (!other || !other.userData) return;
-
-            // Only process impacts with players, tin cans, and bot opponents
-            const isPlayer = other.userData?.type === "player";
-            const isBot = other.userData?.type === "bot-player";
-            const isTinCan = other.userData?.type === "tinCan";
-            if (!isPlayer && !isBot && !isTinCan) return;
-
-            // Snapshot the WASM refs ONCE into plain numbers.
-            let attackerSnap, victimSnap, attackerVelSnap;
-            try {
-                const a = rigidBodyRef.current.translation();
-                const v = other.translation();
-                const av = other.linvel();
-                if (![a.x, a.y, a.z, v.x, v.y, v.z, av.x, av.z].every(Number.isFinite)) return;
-                attackerSnap = {x: a.x, y: a.y, z: a.z};
-                victimSnap = {x: v.x, y: v.y, z: v.z};
-                attackerVelSnap = {x: av.x, z: av.z};
-            } catch {
-                return;
-            }
-
-            // Delegate slide impact resolution to CollisionHandler (pure function)
-            // CollisionHandler now handles victim-side knockback and bot aggression detection
-            const collisionResult = handleCollisionShared({
-                event: e,
-                attacker: {
-                    id: "local",
-                    body: rigidBodyRef.current,
-                    sliding: slideState.current.isSliding,
-                    velocity: worldVelocityRef.current,
-                    powerUp,
-                    playerGroupRef,
-                    slideStateRef: slideState.current,
-                },
-                victim: {
-                    id: other.userData?.id,
-                    body: other,
-                    sliding: other.userData?.isSliding,
-                    velocity: attackerVelSnap,
-                    isBot,
-                    isTinCan,
-                    playerGroupRef: null,
-                    rigidBodyRef: {current: other},
-                },
-                world,
-                soundManager,
-                triggerRipple,
-                triggerSlideImpact,
-                addShockwave,
-                sendUpdate,
-                PLAYER_BASELINE,
-                getPowerUpEffect,
-                applyBotKnockback,
-                damageBot,
-                getBotVelocity,
-                BOT_COMBAT,
-                victimBodyRef: {current: other},
-                victimPlayerGroupRef: playerGroupRef,
-                impactTracker: impactTracker.current,
-            });
-        } catch {
-            /* collision callbacks must never crash the frame */
-        }
-    };
+    const handleCollision = (e) =>
+        handleRapierCollision(e, {
+            rigidBodyRef,
+            slideState,
+            worldVelocityRef,
+            powerUp,
+            playerGroupRef,
+            slideStateRef: slideState.current,
+            world,
+            soundManager,
+            triggerRipple,
+            triggerSlideImpact,
+            addShockwave,
+            sendUpdate,
+            PLAYER_BASELINE,
+            getPowerUpEffect,
+            applyBotKnockback,
+            damageBot,
+            getBotVelocity,
+            BOT_COMBAT,
+            impactTracker: impactTracker.current,
+        });
 
     return (
         <>
@@ -1287,35 +1309,16 @@ export default function PlayerController({sendUpdate, rigidBodyRef: sharedBodyRe
                 <group ref={playerGroupRef} name="localPlayer" position={[0, -2.5, 0]}>
                     {dashState.current.isDashingVisual ? (
                         <PlayerModel
-                            isMoving={true}
-                            moveDir="for"
-                            jumpPhase={jumpState.current.phase}
-                            isSprinting={true}
-                            isSliding={false}
-                            hSpeed={0}
+                            animStateRef={animStateRef}
                             onFootstep={playFootstep}
                             config={animConfig}
-                            jumpTransitionId={jumpTransitionIdRef.current}
+                            jumpResultRef={jumpState}
                         />
                     ) : (
                         <PlayerModel
-                            isMoving={jumpState.current.phase === "none" ? isMovingRef.current : true}
-                            moveDir={
-                                jumpState.current.phase === "none"
-                                    ? moveDirRef.current
-                                    : jumpState.current.jumpLock?.dir ?? "for"
-                            }
-                            jumpPhase={jumpState.current.phase}
-                            isSprinting={
-                                jumpState.current.phase === "none"
-                                    ? !isWalkingRef.current
-                                    : jumpState.current.jumpLock?.sprint ?? false
-                            }
-                            isSliding={slideState.current.isSliding}
-                            hSpeed={hSpeedRef.current}
+                            animStateRef={animStateRef}
                             onFootstep={playFootstep}
                             config={animConfig}
-                            jumpTransitionId={jumpTransitionIdRef.current}
                             jumpResultRef={jumpState}
                         />
                     )}

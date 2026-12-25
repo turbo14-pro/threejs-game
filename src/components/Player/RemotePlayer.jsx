@@ -7,10 +7,6 @@ import PlayerModel from "./PlayerModel.jsx";
 import {debugLog} from "../../utils/debugLog.js";
 import {INTERPOLATION_TICK_OFFSET} from "../../../server/config/botConfig.js";
 
-// Quantization constants (must match server)
-const POS_QUANTIZATION = 0.01; // 0.01 precision for position
-const ROT_QUANTIZATION = Math.PI / 180; // 1 degree precision for rotation
-
 function dequantizePosition(pos) {
     return pos; // Already quantized to 0.01, no further decoding needed
 }
@@ -38,6 +34,12 @@ function dequantizeRotation(rot) {
  *   data.full    : boolean, true if full state (not delta)
  *   data.unchanged: boolean, true if delta with no changes (heartbeat)
  */
+
+// Remote players are server-authoritative: they never compute teleport targets.
+// Positions are interpolated from snapshots, and the first-load setTranslation is
+// a one-time snap to the first snapshot. TeleportManager's computeTeleportTarget
+// is for the local player's random spawn/respawn target, and
+// sanitizeTeleportTarget would incorrectly clamp legitimate fall positions here.
 export default function RemotePlayer({data}) {
     const groupRef = useRef();
     const firstLoad = useRef(true);
@@ -48,6 +50,16 @@ export default function RemotePlayer({data}) {
     const lastVel = useMemo(() => new THREE.Vector3(), []);
     const lastPacketTime = useRef(0);
     const lastBotLocLogRef = useRef(0); // TEMP BOT LOCATION DIAGNOSTIC
+    // Animation state ref — passed to PlayerModel so animations update every frame
+    // without relying on React re-renders (useFrame doesn't trigger re-renders).
+    const animStateRef = useRef({
+        isMoving: false,
+        moveDir: "for",
+        isSprinting: false,
+        jumpPhase: "none",
+        isSliding: false,
+        hSpeed: 0,
+    });
     // Tick-based interpolation: target latestServerTick - INTERPOLATION_TICK_OFFSET
     // Physics runs at 60Hz (16.67ms/tick), so 3 ticks = ~50ms buffer
 
@@ -56,11 +68,7 @@ export default function RemotePlayer({data}) {
     const normalizedData = useMemo(() => {
         if (!data) return null;
 
-        const isBot = data.id?.startsWith("bot-");
         // Determine if this is a delta snapshot (not full state)
-        // Humans: isDelta = !data.full
-        // Bots: isDelta = !data.full (removed !isBot guard that was preventing delta detection)
-        const isDelta = !data.full;
         const isUnchanged = data.unchanged === true;
 
         // Start with previous full state for this entity (for delta reconstruction)
@@ -110,7 +118,7 @@ export default function RemotePlayer({data}) {
     useEffect(() => {
         if (!normalizedData) return;
 
-        const {pos, vel, rot, groundY, tick, anim, skin, username} = normalizedData;
+        const {pos, vel, rot, groundY, tick} = normalizedData;
         const [px, py, pz] = pos;
 
         if (!Number.isFinite(px) || !Number.isFinite(py) || !Number.isFinite(pz)) return;
@@ -162,6 +170,18 @@ export default function RemotePlayer({data}) {
 
     useFrame((_state, _delta) => {
         if (!groupRef.current || !normalizedData || buffer.current.length === 0) return;
+
+        // Update animStateRef from server-provided animation data so PlayerModel
+        // can switch animations every frame (useFrame doesn't trigger re-renders).
+        const anim = normalizedData.anim || {};
+        animStateRef.current = {
+            isMoving: anim.mv === true,
+            moveDir: anim.dir || "for",
+            isSprinting: anim.spr === true,
+            jumpPhase: anim.jp || "none",
+            isSliding: anim.sl === true,
+            hSpeed: 0, // Remote players: hSpeed not provided by server snapshot
+        };
 
         // 2. TICK-BASED INTERPOLATION: Find the right spot by serverTick
         // Target: latestServerTick - INTERPOLATION_TICK_OFFSET (3 ticks = ~50ms at 60Hz)
@@ -273,14 +293,7 @@ export default function RemotePlayer({data}) {
                 ))}
 
             <group position={[0, -2.5, 0]}>
-                <PlayerModel
-                    isMoving={normalizedData?.anim?.mv}
-                    moveDir={normalizedData?.anim?.dir}
-                    isSprinting={normalizedData?.anim?.spr}
-                    jumpPhase={normalizedData?.anim?.jp}
-                    isSliding={normalizedData?.anim?.sl}
-                    skinOverride={normalizedData?.skin || "egg"}
-                />
+                <PlayerModel animStateRef={animStateRef} skinOverride={normalizedData?.skin || "egg"} />
             </group>
         </RigidBody>
     );

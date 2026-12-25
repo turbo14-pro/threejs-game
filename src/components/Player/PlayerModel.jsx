@@ -8,19 +8,7 @@ import {useGameStore} from "../../store/useGameStore";
 import {applySkinMaterialsToClone} from "../../utils/characterMaterials";
 import {getBumpPresetsFingerprint} from "../../utils/bumpMapUtils";
 
-const PlayerModel = ({
-    isMoving,
-    moveDir,
-    isSprinting,
-    jumpPhase = "none",
-    isSliding = false,
-    hSpeed = 0,
-    onFootstep,
-    config,
-    skinOverride,
-    jumpTransitionId = 0,
-    jumpResultRef,
-}) => {
+const PlayerModel = ({animStateRef, onFootstep, config, skinOverride, jumpResultRef}) => {
     // Hook calls must be at the top level - moved outside useMemo
     const {localSkin, globalAnimConfig} = useGameStore(
         useShallow((state) => ({
@@ -105,31 +93,6 @@ const PlayerModel = ({
 
         return c;
     }, [sourceScene, selectedSkin, bumpFingerprint]);
-
-    // Determine the correct animation state based on movement and jump status
-    const animState = useMemo(() => {
-        if (jumpPhase === "doublejump") {
-            // Use jumpLock.dir (locked at jump start) for doublejump direction,
-            // not current moveDir. This ensures the animation matches the jump direction
-            // at the moment of the double jump, not the current input direction.
-            const jumpLockDir = jumpResultRef?.current?.jumpLock?.dir ?? "for";
-            return jumpLockDir === "bac" ? "doublejump_back" : "doublejump";
-        }
-        if (jumpPhase !== "none") {
-            const jumpPrefix = isSprinting ? "run_jump" : "jump";
-            // Map 'air' to 'loop' to match our subclip naming
-            const phase = jumpPhase === "air" ? "loop" : jumpPhase;
-            return `${jumpPrefix}_${phase}`;
-        }
-        if (isSliding) {
-            return "slide";
-        }
-        if (isMoving) {
-            const movePrefix = isSprinting ? "run" : "walk";
-            return `${movePrefix}_${moveDir}`;
-        }
-        return "idle";
-    }, [isMoving, isSprinting, jumpPhase, moveDir, isSliding, jumpResultRef]);
     // 1. Initialize Mixer
     const mixer = useMemo(() => {
         if (!clone) return null;
@@ -224,76 +187,6 @@ const PlayerModel = ({
         JSON.stringify(activeConfig),
     ]);
 
-    // Keep the blob shadow glued to the ground under the character: the shadow
-    // mesh is a child of the model group, so subtract the world Y to cancel the
-    // body's height. Below the table (y < -1, e.g. falling off or hidden while
-    // downed) the shadow hides instead of floating at table height.
-
-    useEffect(() => {
-        const actions = actionsRef.current;
-        if (!actions || Object.keys(actions).length === 0) return;
-
-        const keys = Object.keys(actions);
-        const targetKey = keys.find((k) => k.startsWith(animState)) || keys[0];
-        const action = actions[targetKey];
-        const prevAction = actions[prevAnimState.current];
-
-        if (!action) return;
-
-        const shouldRestart =
-            prevAnimState.current === targetKey && (jumpPhase === "doublejump" || jumpPhase === "launch");
-
-        if (prevAnimState.current !== targetKey || shouldRestart) {
-            let fadeTime = 0.2;
-            if (animState.includes("launch")) fadeTime = 0.05;
-            if (animState.includes("loop")) fadeTime = 2 / 30;
-
-            if (prevAction) {
-                prevAction.fadeOut(fadeTime);
-            }
-
-            action.reset();
-            action.setEffectiveWeight(1);
-            action.fadeIn(fadeTime);
-            action.play();
-
-            if (
-                animState.includes("launch") ||
-                animState.includes("land") ||
-                animState.includes("doublejump") ||
-                animState === "slide"
-            ) {
-                action.setLoop(THREE.LoopOnce, 1);
-                action.clampWhenFinished = true;
-            } else {
-                action.setLoop(THREE.LoopRepeat, Infinity);
-                action.clampWhenFinished = false;
-            }
-
-            prevAnimState.current = targetKey;
-        }
-
-        // Always update speed — tie walk/run animation speed to actual velocity
-        // so the visual cycle matches the footstep audio playback rate.
-        // Walk is much slower than run, so the animation must reflect that:
-        // walk speedScale ranges from 0.5 (at 0.5 m/s) to 1.0 (at 4 m/s),
-        // run speedScale ranges from 1.0 (at 4 m/s) to 1.5 (at 35 m/s).
-        let speedScale = 1.0;
-        if (animState.includes("land")) {
-            speedScale = 1.6;
-        } else if (animState.includes("walk")) {
-            // Scale from 0.5 (at 0.5 m/s) to 1.0 (at walkSpeed = 4 m/s)
-            const t = Math.max(0, Math.min(1, (hSpeed - 0.5) / (4 - 0.5)));
-            speedScale = 0.5 + t * 0.5;
-        } else if (animState.includes("run")) {
-            // Scale from 1.0 (at walkSpeed = 4 m/s) to 1.5 (at sprintSpeed = 35 m/s)
-            const t = Math.max(0, Math.min(1, (hSpeed - 4) / (35 - 4)));
-            speedScale = 1.0 + t * 0.5;
-        }
-
-        action.setEffectiveTimeScale(speedScale);
-    }, [animState, activeConfig, mixer, jumpTransitionId, jumpPhase]);
-
     // Store character world position for external shadow component
     const characterWorldPosRef = useRef(new THREE.Vector3());
     const characterVisibleRef = useRef(true);
@@ -301,20 +194,98 @@ const PlayerModel = ({
     useFrame((state, delta) => {
         if (mixer) mixer.update(delta);
 
+        // --- Animation state — computed every frame from ref (updated by PlayerController) ---
+        const {isMoving, moveDir, isSprinting, jumpPhase, isSliding, hSpeed} = animStateRef.current;
+
+        let animState;
+        if (jumpPhase === "doublejump") {
+            const jumpLockDir = jumpResultRef?.current?.jumpLock?.dir ?? "for";
+            animState = jumpLockDir === "bac" ? "doublejump_back" : "doublejump";
+        } else if (jumpPhase !== "none") {
+            const jumpPrefix = isSprinting ? "run_jump" : "jump";
+            const phase = jumpPhase === "air" ? "loop" : jumpPhase;
+            animState = `${jumpPrefix}_${phase}`;
+        } else if (isSliding) {
+            animState = "slide";
+        } else if (isMoving) {
+            const movePrefix = isSprinting ? "run" : "walk";
+            animState = `${movePrefix}_${moveDir}`;
+        } else {
+            animState = "idle";
+        }
+
+        // Switch animations when state changes
+        const actions = actionsRef.current;
+        if (actions && Object.keys(actions).length > 0) {
+            const keys = Object.keys(actions);
+            const targetKey = keys.find((k) => k.startsWith(animState)) || keys[0];
+            const action = actions[targetKey];
+            const prevAction = actions[prevAnimState.current];
+
+            if (action) {
+                // Only restart when the animation key actually changes.
+                // The previous shouldRestart logic forced a restart every frame
+                // while in doublejump/launch phase, which prevented the LoopOnce
+                // animation from ever playing past frame 0.
+                if (prevAnimState.current !== targetKey) {
+                    let fadeTime = 0.2;
+                    if (animState.includes("launch")) fadeTime = 0.05;
+                    if (animState.includes("loop")) fadeTime = 2 / 30;
+
+                    if (prevAction) {
+                        prevAction.fadeOut(fadeTime);
+                    }
+
+                    action.reset();
+                    action.setEffectiveWeight(1);
+                    action.fadeIn(fadeTime);
+                    action.play();
+
+                    if (
+                        animState.includes("launch") ||
+                        animState.includes("land") ||
+                        animState.includes("doublejump") ||
+                        animState === "slide"
+                    ) {
+                        action.setLoop(THREE.LoopOnce, 1);
+                        action.clampWhenFinished = true;
+                    } else {
+                        action.setLoop(THREE.LoopRepeat, Infinity);
+                        action.clampWhenFinished = false;
+                    }
+
+                    prevAnimState.current = targetKey;
+                }
+
+                // Always update speed — tie walk/run animation speed to actual velocity
+                let speedScale = 1.0;
+                if (animState.includes("land")) {
+                    speedScale = 1.6;
+                } else if (animState.includes("walk")) {
+                    const t = Math.max(0, Math.min(1, (hSpeed - 0.5) / (4 - 0.5)));
+                    speedScale = 0.5 + t * 0.5;
+                } else if (animState.includes("run")) {
+                    const t = Math.max(0, Math.min(1, (hSpeed - 4) / (35 - 4)));
+                    speedScale = 1.0 + t * 0.5;
+                }
+
+                action.setEffectiveTimeScale(speedScale);
+            }
+        }
+
         // --- Footstep timing — left at cycle start, right at cycle midpoint ---
         // Uses animation time so footsteps are perfectly synced to the animation
         // cycle (not a drifting timer) and fire immediately when movement starts.
-        const actions = actionsRef.current;
         const targetKey =
             actions && Object.keys(actions).length > 0
                 ? Object.keys(actions).find((k) => k.startsWith(animState)) || Object.keys(actions)[0]
                 : null;
-        const action = actions?.[targetKey];
-        if (action && onFootstep) {
-            const clipName = action._clip?.name || "";
+        const footstepAction = actions?.[targetKey];
+        if (footstepAction && onFootstep) {
+            const clipName = footstepAction._clip?.name || "";
             if (clipName.includes("walk") || clipName.includes("run")) {
-                const time = action.time % action._clip.duration;
-                const cycle = time / action._clip.duration;
+                const time = footstepAction.time % footstepAction._clip.duration;
+                const cycle = time / footstepAction._clip.duration;
 
                 if (cycle < 0.05 && cycleTimeRef.current !== "left") {
                     onFootstep("left");

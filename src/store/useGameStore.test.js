@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import { useGameStore } from './useGameStore.js';
 import { BOT_DIFFICULTY, BOT_NAME_POOL } from '../components/Player/BotAI.jsx';
+import {LOBBY_RESTART_SPAWN, LOBBY_SPAWN_Y, PLATFORM_ZONES, START_GAME_POSITION} from '../shared/TeleportManager.js';
 
 describe('CPU bot store state', () => {
   beforeEach(() => {
@@ -185,5 +186,102 @@ describe('lastServerState captures lastProcessedSeq', () => {
     ]);
 
     expect(useGameStore.getState().lastServerState).toBeNull();
+  });
+});
+
+describe('spawnPlayerAtRandomLocation', () => {
+  beforeEach(() => {
+    useGameStore.setState({teleportCount: 0, pendingTeleportTarget: null});
+  });
+
+  it('stores the generated target with the teleportCount increment', () => {
+    const seen = [];
+    const unsubscribe = useGameStore.subscribe(
+      (state) => state.teleportCount,
+      (count, previous) => {
+        if (count !== previous) seen.push(useGameStore.getState().pendingTeleportTarget);
+      }
+    );
+
+    useGameStore.getState().spawnPlayerAtRandomLocation();
+    unsubscribe();
+
+    expect(useGameStore.getState().teleportCount).toBe(1);
+    expect(seen).toHaveLength(1);
+    expect(seen[0]).not.toBeNull();
+    expect(seen[0]).toEqual(useGameStore.getState().pendingTeleportTarget);
+    expect(seen[0].y).toBe(15);
+  });
+it('generates a spawn target outside platform zones', () => {
+    useGameStore.getState().spawnPlayerAtRandomLocation();
+
+    const target = useGameStore.getState().pendingTeleportTarget;
+    expect(target).not.toBeNull();
+    expect(target.y).toBe(15);
+    for (const z of PLATFORM_ZONES) {
+      const inZone = Math.abs(target.x - z.cx) < z.rx && Math.abs(target.z - z.cz) < z.rz;
+      expect(inZone).toBe(false);
+    }
+  });
+});
+
+describe('restartPlayer', () => {
+  beforeEach(() => {
+    useGameStore.setState({
+      teleportCount: 5,
+      pendingTeleportTarget: {x: 1, y: 2, z: 3},
+      powerUp: {category: 'speed', rarity: 'bronze', expiresAt: Date.now() + 1000},
+      player: {health: 20, position: {x: 9, y: 9, z: 9}},
+      game: {state: 'PAUSED', phase: 'BATTLE'},
+    });
+  });
+
+  it('teleports to the lobby spawn, heals, clears the power-up, and resumes in one atomic update', () => {
+    const seen = [];
+    const unsubscribe = useGameStore.subscribe(
+      (state) => state.teleportCount,
+      (count, previous) => {
+        if (count !== previous) {
+          const s = useGameStore.getState();
+          seen.push({
+            target: s.pendingTeleportTarget,
+            state: s.game.state,
+            health: s.player.health,
+            powerUp: s.powerUp,
+            position: s.player.position,
+          });
+        }
+      }
+    );
+
+    useGameStore.getState().restartPlayer();
+    unsubscribe();
+
+    expect(useGameStore.getState().teleportCount).toBe(6);
+    expect(useGameStore.getState().pendingTeleportTarget).toEqual(LOBBY_RESTART_SPAWN);
+    expect(useGameStore.getState().game.state).toBe('PLAYING');
+    expect(useGameStore.getState().player.health).toBe(100);
+    expect(useGameStore.getState().player.position).toEqual(LOBBY_RESTART_SPAWN);
+    expect(useGameStore.getState().powerUp).toBeNull();
+
+    // Restart must land on the Lobby platform within 10m of the start game position.
+    const dx = LOBBY_RESTART_SPAWN.x - START_GAME_POSITION.x;
+    const dz = LOBBY_RESTART_SPAWN.z - START_GAME_POSITION.z;
+    expect(Math.hypot(dx, dz)).toBeLessThanOrEqual(10);
+    expect(LOBBY_RESTART_SPAWN.y).toBe(LOBBY_SPAWN_Y);
+
+    // The subscriber must observe the intended target in the same update, not a
+    // stale/null target from a separate setPendingTeleportTarget + triggerWorldReset.
+    expect(seen).toHaveLength(1);
+    expect(seen[0].target).toEqual(LOBBY_RESTART_SPAWN);
+    expect(seen[0].state).toBe('PLAYING');
+    expect(seen[0].health).toBe(100);
+    expect(seen[0].powerUp).toBeNull();
+    expect(seen[0].position).toEqual(LOBBY_RESTART_SPAWN);
+  });
+
+  it('does not reset the match phase', () => {
+    useGameStore.getState().restartPlayer();
+    expect(useGameStore.getState().game.phase).toBe('BATTLE');
   });
 });

@@ -4,6 +4,7 @@ import {useGameStore} from "../store/useGameStore";
 import {debugLog, debugWarn, debugError} from "../utils/debugLog.js";
 import {createInputSequenceTracker} from "../utils/inputSequence.js";
 import {getServerConfig} from "../config/envConfig.js";
+import {LOBBY_SPAWN} from "../shared/TeleportManager.js";
 
 // --- TEMP BOT LOCATION DIAGNOSTIC ---
 let lastBotSnapshotLogAt = 0;
@@ -19,6 +20,10 @@ export function useNetworking() {
     const sequenceTracker = useRef(createInputSequenceTracker());
     const playerIdRef = useRef(null);
     const gameState = useGameStore((state) => state.game.state);
+    // Only reconnect on the MENU <-> live transition. Reconnecting on every
+    // PAUSED/PLAYING toggle (pause, resume, restart) makes the server create a
+    // second player body and can leave the old one rendered as a remote clone.
+    const isMenu = gameState === "MENU";
     const updateRemotePlayers = useGameStore((state) => state.updateRemotePlayers);
     const removeRemotePlayer = useGameStore((state) => state.removeRemotePlayer);
     const setNetworkId = useGameStore((state) => state.setNetworkId);
@@ -29,9 +34,11 @@ export function useNetworking() {
     const setWsRef = useGameStore((state) => state.setWsRef);
 
     useEffect(() => {
-        // Only connect when we are in the game
-        if (gameState === "MENU") {
+        // Only connect when we are in the game. Pausing/resuming/restarting must
+        // keep the existing socket and server body; only MENU tears it down.
+        if (isMenu) {
             if (wsRef.current) {
+                wsRef.current.onopen = wsRef.current.onmessage = wsRef.current.onerror = wsRef.current.onclose = null;
                 try {
                     wsRef.current.close();
                 } catch (e) {
@@ -39,6 +46,7 @@ export function useNetworking() {
                 }
                 wsRef.current = null;
                 playerIdRef.current = null;
+                setWsRef(null);
                 setNetworkStatus("OFFLINE");
             }
             return;
@@ -95,7 +103,7 @@ export function useNetworking() {
                         type: "pos",
                         skin: initialSkin,
                         username: username,
-                        pos: [0, 103, 0],
+                        pos: [LOBBY_SPAWN.x, LOBBY_SPAWN.y, LOBBY_SPAWN.z],
                         rot: Math.PI,
                         anim: {mv: false, dir: "for", jp: "none", spr: true},
                     },
@@ -283,17 +291,22 @@ export function useNetworking() {
 
         return () => {
             clearInterval(pingInterval);
-            if (wsRef.current) {
+            if (wsRef.current === ws) {
+                // Drop handlers first so in-flight messages from the old socket
+                // cannot overwrite state after a new connection is established.
+                ws.onopen = ws.onmessage = ws.onerror = ws.onclose = null;
+                wsRef.current = null;
+                playerIdRef.current = null;
+                setWsRef(null);
+                setNetworkStatus("OFFLINE");
                 try {
-                    wsRef.current.close();
+                    ws.close();
                 } catch (e) {
                     debugWarn("Error closing WS connection:", e);
                 }
-                wsRef.current = null;
-                playerIdRef.current = null;
             }
         };
-    }, [gameState, updateRemotePlayers, removeRemotePlayer, setNetworkId, setNetworkStatus]);
+    }, [isMenu, updateRemotePlayers, removeRemotePlayer, setNetworkId, setNetworkStatus, setWsRef]);
 
     // Function to send input to the WS binary server
     // Returns the sequenceId assigned to input packets.

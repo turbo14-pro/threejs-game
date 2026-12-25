@@ -183,8 +183,14 @@ export function stepCamera(params) {
             castShape.excludeRigidBody
         );
 
-        if (hit && Number.isFinite(hit.toi)) {
-            maxSafeDist = hit.toi;
+        const shapeToi =
+            hit && (Number.isFinite(hit.toi)
+                ? hit.toi
+                : (typeof hit.time_of_impact === "function"
+                    ? hit.time_of_impact()
+                    : hit.time_of_impact));
+        if (Number.isFinite(shapeToi)) {
+            maxSafeDist = shapeToi;
         }
     } catch (e) {
         // Fallback: single ray from player center
@@ -193,8 +199,16 @@ export function stepCamera(params) {
             cameraState.smoothZoom,
             castShape.excludeRigidBody
         );
-        if (fbHit && Number.isFinite(fbHit.toi)) {
-            maxSafeDist = Math.max(MIN_CAMERA_DIST, fbHit.toi - 0.5);
+        const rayToi =
+            fbHit && (Number.isFinite(fbHit.toi)
+                ? fbHit.toi
+                : (typeof fbHit.timeOfImpact === "function"
+                    ? fbHit.timeOfImpact()
+                    : (typeof fbHit.time_of_impact === "function"
+                        ? fbHit.time_of_impact()
+                        : (fbHit.timeOfImpact ?? fbHit.time_of_impact))));
+        if (Number.isFinite(rayToi)) {
+            maxSafeDist = Math.max(MIN_CAMERA_DIST, rayToi - 0.5);
         }
     }
 
